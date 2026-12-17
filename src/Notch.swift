@@ -364,7 +364,8 @@ final class Presenter {
         guard !inNotch, !busy, !popup.closing, let card else { return }
         busy = true; inNotch = true; save("mode", "notch"); popup.live = false
         let target = notchRect()
-        let m = morph(snapshot(card), from: .init(shape: card.frame.insetBy(dx: shadowPad, dy: shadowPad), image: card.frame, ink: 0, radius: 18.s),
+        let shot = snapshot(card)
+        let m = morph(shot, outline: shot, from: .init(shape: card.frame.insetBy(dx: shadowPad, dy: shadowPad), image: card.frame, ink: 0, radius: 18.s),
                       to: .init(shape: target, image: target, ink: 1, radius: 10))
         card.animationBehavior = .none
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.15; card.animator().alphaValue = 0 }, completionHandler: { card.orderOut(nil) })
@@ -386,28 +387,25 @@ final class Presenter {
         let c = present(popup, appear: false, top: NotchGeometry.find().screen, onDock: { [unowned self] in toNotch() })
         c.alphaValue = 0; c.orderFrontRegardless()   // laid out and drawable, so it can be pictured for the morph
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [self] in
-            let start = notchRect()
-            let m = morph(snapshot(c), from: .init(shape: start, image: start, ink: 1, radius: 10),
+            // No picture of the card: a picture cannot carry the glass. The notch's black grows into the card's
+            // outline and dissolves while the real card, glass and all, fades in on top of it, all at once.
+            let start = notchRect(), outline = snapshot(c)
+            let m = morph(nil, outline: outline, from: .init(shape: start, image: start, ink: 1, radius: 10),
                           to: .init(shape: c.frame.insetBy(dx: shadowPad, dy: shadowPad), image: c.frame, ink: 0, radius: 18.s))
             n.panel.animationBehavior = .none; n.bar.animationBehavior = .none
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { n.panel.orderOut(nil); n.bar.orderOut(nil) }
-            // A picture cannot hold the glass, so while the morph lands the real card fades in on top of it and the
-            // morph fades out underneath, together: one change from solid to glass, never a cut, never a second step.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { [self] in   // as it lands, so the two line up
-                m.level = NSWindow.Level(rawValue: c.level.rawValue - 1)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [self] in
+                c.level = NSWindow.Level(rawValue: m.level.rawValue + 1)   // over the morph while it lands
                 c.makeKeyAndOrderFront(nil)
                 card = c; notch = nil
                 NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.2; ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    ctx.duration = 0.34; ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                     c.animator().alphaValue = 1
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {   // a beat later, so the pair never thins out
-                    NSAnimationContext.runAnimationGroup({ ctx in
-                        ctx.duration = 0.22; ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                        m.animator().alphaValue = 0
-                    }, completionHandler: { m.orderOut(nil); self.busy = false })
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if !self.popup.closing && !self.inNotch { self.popup.live = true } }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.62) { [self] in
+                m.orderOut(nil); c.level = .floating; busy = false
+                if !popup.closing && !inNotch { popup.live = true }
             }
         }
     }
@@ -424,10 +422,28 @@ private func snapshot(_ w: NSWindow) -> NSImage? {
     let img = NSImage(size: v.bounds.size); img.addRepresentation(rep); return img
 }
 
+/// Where the picture is solid (the card's pieces), opaque white; its shadow and the gaps, clear.
+private func solidOutline(_ image: NSImage) -> NSImage? {
+    guard let src = image.representations.first as? NSBitmapImageRep, let px = src.bitmapData,
+          src.bitsPerSample == 8, src.samplesPerPixel == 4, !src.isPlanar,
+          let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: src.pixelsWide, pixelsHigh: src.pixelsHigh, bitsPerSample: 8,
+                                     samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32),
+          let out = rep.bitmapData else { return nil }
+    let alpha = src.bitmapFormat.contains(.alphaFirst) ? 0 : 3
+    for y in 0..<src.pixelsHigh {
+        for x in 0..<src.pixelsWide {
+            let solid: UInt8 = px[y * src.bytesPerRow + x * 4 + alpha] > 127 ? 255 : 0
+            let i = (y * rep.bytesPerRow) + x * 4
+            out[i] = solid; out[i + 1] = solid; out[i + 2] = solid; out[i + 3] = solid
+        }
+    }
+    let img = NSImage(size: image.size); img.addRepresentation(rep); return img
+}
+
 struct MorphEnd { var shape: NSRect; var image: NSRect; var ink: Double; var radius: CGFloat }
 
 /// A click-through window over both ends that plays the morph once.
-private func morph(_ image: NSImage?, from a: MorphEnd, to b: MorphEnd) -> NSPanel {
+private func morph(_ image: NSImage?, outline: NSImage?, from a: MorphEnd, to b: MorphEnd) -> NSPanel {
     let area = a.image.union(b.image).union(a.shape).union(b.shape).insetBy(dx: -40, dy: -40)
     func local(_ r: NSRect) -> CGRect { CGRect(x: r.minX - area.minX, y: area.maxY - r.maxY, width: r.width, height: r.height) }
     func flip(_ e: MorphEnd) -> MorphEnd { MorphEnd(shape: local(e.shape), image: local(e.image), ink: e.ink, radius: e.radius) }
@@ -435,34 +451,26 @@ private func morph(_ image: NSImage?, from a: MorphEnd, to b: MorphEnd) -> NSPan
     w.isOpaque = false; w.backgroundColor = .clear; w.hasShadow = false; w.ignoresMouseEvents = true; w.animationBehavior = .none
     w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 3)
     w.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-    w.contentView = NSHostingView(rootView: MorphView(image: image, a: flip(a), b: flip(b)))
+    w.contentView = NSHostingView(rootView: MorphView(image: image, outline: outline.flatMap(solidOutline), a: flip(a), b: flip(b)))
     w.setFrame(area, display: true); w.orderFrontRegardless()
     return w
 }
 
-/// The morph, drawn frame by frame: the card's shape and the notch's black blend into each other while it moves.
+/// The morph, drawn frame by frame: the card's outline and the notch's black blend into each other while it moves.
 /// Position and size ride two springs, the size one a little looser, so it lands with a slight wobble.
 private struct MorphView: View {
-    let image: NSImage?, a: MorphEnd, b: MorphEnd
+    let image: NSImage?, outline: NSImage?, a: MorphEnd, b: MorphEnd
     @State private var start = Date()
     var toNotch: Bool { b.ink > a.ink }
 
     var body: some View {
         TimelineView(.animation) { tl in
             let t = tl.date.timeIntervalSince(start)
-            let blob = frame(t, a.shape, b.shape)
-            ZStack(alignment: .topLeading) {
-                // The same glass the card has, so the morph already reads as the card and the hand-off shows nothing.
-                Glass().clipShape(RoundedRectangle(cornerRadius: radius(t), style: .continuous))
-                    .frame(width: blob.width, height: blob.height).offset(x: blob.minX, y: blob.minY)
-                    .opacity(1 - ink(t))
-                Canvas { ctx, _ in draw(&ctx, t) }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            Canvas { ctx, _ in draw(&ctx, t) }
         }
     }
 
-    private func ink(_ t: Double) -> Double { toNotch ? smooth(t, 0, 0.28) : 1 - smooth(t, 0.04, 0.3) }
+    private func ink(_ t: Double) -> Double { toNotch ? smooth(t, 0, 0.28) : 1 - smooth(t, 0.1, 0.45) }
     private func radius(_ t: Double) -> CGFloat {
         a.radius + (b.radius - a.radius) * CGFloat(min(1, max(0, spring(t, response: 0.5, damping: 0.72))))
     }
@@ -480,10 +488,14 @@ private struct MorphView: View {
         let blob = frame(t, a.shape, b.shape), pic = frame(t, a.image, b.image)
         let ink = ink(t), radius = radius(t)
 
-        // The shape: notch black that turns into the card, or the card turning into notch black.
+        // The shape: notch black in the card's own outline (its pieces, never the gaps between them).
         if ink > 0.01 {
             var l = ctx; l.opacity = ink
-            l.fill(Path(roundedRect: blob, cornerRadius: radius, style: .continuous), with: .color(.black))
+            if let outline {
+                l.addFilter(.colorMultiply(.black)); l.draw(l.resolve(Image(nsImage: outline)), in: pic)
+            } else {
+                l.fill(Path(roundedRect: blob, cornerRadius: radius, style: .continuous), with: .color(.black))
+            }
         }
 
         // The card itself, dissolving into the liquid or out of it.
