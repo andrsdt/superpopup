@@ -351,9 +351,19 @@ func pendingCount() -> Int {
     }.count
 }
 
+#if TESTING
+private var marker: NSWindow?   // a recorder finds a process by its windows: this one is there before the popup's turn comes
+#endif
+
 func show(_ popup: Popup) {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    #if TESTING
+    if env["SUPERPOPUP_NOKEY"] != nil {
+        marker = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1, height: 1), styleMask: .borderless, backing: .buffered, defer: false)
+        marker!.isOpaque = false; marker!.backgroundColor = .clear; marker!.ignoresMouseEvents = true; marker!.orderFrontRegardless()
+    }
+    #endif
     // Without an Edit menu, paste and friends do nothing in the reply field.
     let menu = NSMenu(), item = NSMenuItem(), edit = NSMenu(title: "Edit")
     for (t, a, k) in [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
@@ -474,6 +484,7 @@ enum Script {
     static func run(_ panelOf: @escaping () -> Panel, _ popup: Popup) {
         var panel: Panel { panelOf() }
         guard let script = env["SUPERPOPUP_KEYS"] else { return }
+        let quiet = env["SUPERPOPUP_NOKEY"] != nil
         var at = 0.8
         func key(_ chars: String, _ code: UInt16) {
             DispatchQueue.main.asyncAfter(deadline: .now() + at) {
@@ -485,9 +496,10 @@ enum Script {
             let p = step.split(separator: " ", maxSplits: 1).map(String.init)
             switch p.first {
             case "wait": at += Double(p[1])!
-            case "type": for c in p[1] { key(String(c), 0); at += 0.06 }
-            case "return": key("\r", 36); at += 0.3
-            case "esc": key("\u{1b}", 53); at += 0.3
+            // Without the keyboard (SUPERPOPUP_NOKEY) the text is set, not typed: whoever is typing elsewhere keeps their keys.
+            case "type": for c in p[1] { if quiet { DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.text.append(c) } } else { key(String(c), 0) }; at += 0.06 }
+            case "return": if quiet { DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.send() } } else { key("\r", 36) }; at += 0.3
+            case "esc": if quiet { DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.dismiss() } } else { key("\u{1b}", 53) }; at += 0.3
             case "drag":   // drag DX DY: press on the header, move, release
                 let d = p[1].split(separator: " ").compactMap { Double($0) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + at) {
