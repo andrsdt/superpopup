@@ -403,7 +403,7 @@ struct MorphEnd { var shape: NSRect; var image: NSRect; var ink: Double; var rad
 
 /// A click-through window over both ends that plays the morph once.
 private func morph(_ image: NSImage?, from a: MorphEnd, to b: MorphEnd) -> NSPanel {
-    let area = a.image.union(b.image).union(a.shape).union(b.shape).insetBy(dx: -110, dy: -70)
+    let area = a.image.union(b.image).union(a.shape).union(b.shape).insetBy(dx: -40, dy: -40)
     func local(_ r: NSRect) -> CGRect { CGRect(x: r.minX - area.minX, y: area.maxY - r.maxY, width: r.width, height: r.height) }
     func flip(_ e: MorphEnd) -> MorphEnd { MorphEnd(shape: local(e.shape), image: local(e.image), ink: e.ink, radius: e.radius) }
     let w = NSPanel(contentRect: area, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -416,7 +416,7 @@ private func morph(_ image: NSImage?, from a: MorphEnd, to b: MorphEnd) -> NSPan
 }
 
 /// The morph, drawn frame by frame. Like two iPhones sharing a contact, quietly: the card and the notch stay joined
-/// by a liquid neck that stretches and snaps, and a faint ring leaves the notch when they touch. Position and size
+/// by a liquid neck that stretches and snaps. Position and size
 /// ride two springs, the size one a little looser, so it lands with a slight wobble.
 private struct MorphView: View {
     let image: NSImage?, a: MorphEnd, b: MorphEnd
@@ -471,13 +471,6 @@ private struct MorphView: View {
             l.draw(l.resolve(Image(nsImage: image)), in: pic)
         }
 
-        // A faint ring from the notch at the moment of touch.
-        let u = (t - (toNotch ? 0.3 : 0.0)) / 0.55
-        if u > 0, u < 1 {
-            let e = 1 - pow(1 - u, 3), ring = anchor.insetBy(dx: -60 * e, dy: -30 * e)
-            var g = ctx; g.opacity = (1 - u) * 0.22; g.addFilter(.blur(radius: 1.5 + 3 * u))
-            g.stroke(Path(roundedRect: ring, cornerRadius: 12 + 20 * e, style: .continuous), with: .color(.white), lineWidth: 1.5)
-        }
     }
 }
 
