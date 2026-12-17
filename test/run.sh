@@ -1,0 +1,53 @@
+#!/bin/bash
+# Drives the real window through the hook interface: JSON in, injected keys, JSON out. Popups appear on screen.
+# Usage: ./build.sh test && test/run.sh
+cd "$(dirname "$0")"; bin=./superpopup; fail=0; export SUPERPOPUP_KEYS
+unset CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ATTENDED SUPERPOPUP CLAUDE_CODE_SESSION_ID CLAUDE_PROJECT_DIR
+ok() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; fail=1; fi; }
+hook() { perl -e 'alarm 15; exec @ARGV' $bin hook 2>/tmp/superpopup-test.err; }
+base='"session_id":"test","cwd":"'$PWD'"'
+Q1='{'$base',"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which?","header":"Pick","multiSelect":false,"options":[{"label":"Red"},{"label":"Blue"}]}]}}'
+QM='{'$base',"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which?","header":"One","multiSelect":false,"options":[{"label":"Red"},{"label":"Blue"}]},{"question":"Toppings?","header":"Many","multiSelect":true,"options":[{"label":"A"},{"label":"B"},{"label":"C"}]}]}}'
+P='{'$base',"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"ls"},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"ls *"}],"behavior":"allow","destination":"localSettings"}]}'
+END='{'$base',"hook_event_name":"SessionEnd"}'
+$bin toggle on >/dev/null; hook <<<"$END"   # clean state, even after an interrupted run
+ans='.hookSpecificOutput.updatedInput.answers'; dec='.hookSpecificOutput.decision'
+
+SUPERPOPUP_KEYS="type 2;return";              ok "number and return"      "$(hook <<<"$Q1" | jq -c $ans)" '{"Which?":"Blue"}'
+ok "window takes the keyboard" "$(grep -c 'key=true' /tmp/superpopup-test.err)" 2
+SUPERPOPUP_KEYS="type a green one;return";    ok "free text"              "$(hook <<<"$Q1" | jq -c $ans)" '{"Which?":"a green one"}'
+SUPERPOPUP_KEYS="click 1";                    ok "click"                  "$(hook <<<"$Q1" | jq -c $ans)" '{"Which?":"Red"}'
+SUPERPOPUP_KEYS="return;esc";                 ok "dismiss says nothing"   "$(hook <<<"$Q1")" ''
+SUPERPOPUP_KEYS="click 1;wait 0.5;click 1;click 3;return"; ok "two questions, multi-select" "$(hook <<<"$QM" | jq -cS $ans)" '{"Toppings?":"A, C","Which?":"Red"}'
+SUPERPOPUP_KEYS="type 1;return";              ok "allow"                  "$(hook <<<"$P" | jq -c $dec)" '{"behavior":"allow"}'
+SUPERPOPUP_KEYS="type 2;return";              ok "always allow"           "$(hook <<<"$P" | jq -r "$dec.updatedPermissions[0].rules[0].ruleContent")" 'ls *'
+SUPERPOPUP_KEYS="type use rg;return";         ok "deny with message"      "$(hook <<<"$P" | jq -r "$dec|.behavior+\" \"+.message")" 'deny The user said no and replied: use rg'
+SUPERPOPUP_KEYS="type 9;return;esc";          ok "mistyped number decides nothing" "$(hook <<<"$P")" ''
+SUPERPOPUP_KEYS="type 3;return";              hook <<<"$P" >/dev/null
+SUPERPOPUP_KEYS="esc";                        ok "bypass: next one is silent" "$(hook <<<"$P" | jq -c $dec)" '{"behavior":"allow"}'
+hook <<<"$END"; SUPERPOPUP_KEYS="esc";        ok "bypass ends with the session" "$(hook <<<"$P")" ''
+SUPERPOPUP_KEYS="esc";                        ok "own notify needs no popup" "$(jq -c '.tool_input.command="superpopup notify \"Done.\""' <<<"$P" | hook | jq -c $dec)" '{"behavior":"allow"}'
+
+# finished: saved by notify, shown by Stop, reply on stderr with exit code 2
+STOP='{'$base',"hook_event_name":"Stop"}'
+SUPERPOPUP_KEYS="esc"; hook <<<"$STOP"; ok "stop without a sentence is silent" "$?" 0
+CLAUDE_CODE_SESSION_ID=test $bin notify "All green."; SUPERPOPUP_KEYS="type ship it;return"; hook <<<"$STOP"; rc=$?
+ok "reply wakes the session" "$rc $(grep replied /tmp/superpopup-test.err)" "2 The user replied from the popup: ship it"
+CLAUDE_CODE_SESSION_ID=test $bin notify "Stale."; hook <<<'{'$base',"hook_event_name":"UserPromptSubmit"}'; SUPERPOPUP_KEYS="esc"; hook <<<"$STOP"; ok "a new prompt drops the old sentence" "$(grep -c key= /tmp/superpopup-test.err)" 0
+
+# muted folder, headless run
+$bin toggle off >/dev/null; SUPERPOPUP_KEYS="type 1;return"; ok "muted folder" "$(hook <<<"$P")" ''; $bin toggle on >/dev/null
+export CLAUDE_CODE_SESSION_ATTENDED=0; ok "headless run" "$(hook <<<"$P")" ''; unset CLAUDE_CODE_SESSION_ATTENDED
+
+# a new prompt closes open and queued popups of that session, and only those
+SUPERPOPUP_KEYS="wait 60"
+$bin hook <<<"$P" & a=$!; sleep 2; $bin hook <<<"$P" & b=$!; $bin hook <<<"${P/\"test\"/\"other\"}" & c=$!; sleep 2
+$bin hook <<<'{'$base',"hook_event_name":"UserPromptSubmit"}'; sleep 1
+ok "new prompt closes open and queued" "$(kill -0 $a 2>/dev/null && echo a)$(kill -0 $b 2>/dev/null && echo b)$(kill -0 $c 2>/dev/null && echo c)" c
+kill $c; wait 2>/dev/null
+
+# answered in the terminal: the transcript gets a result
+t=$(mktemp); use='{"message":{"content":[{"type":"tool_use","id":"X","name":"Bash","input":{"command":"ls"}}]}}'; echo "$use" > "$t"
+$bin hook <<<"$(jq -c --arg t "$t" '.transcript_path=$t' <<<"$P")" & a=$!; sleep 3; kill -0 $a && echo '{"message":{"content":[{"type":"tool_result","tool_use_id":"X"}]}}' >> "$t"; sleep 2
+ok "answer in the terminal closes the popup" "$(kill -0 $a 2>/dev/null && echo open)" ''; rm -f "$t" /tmp/superpopup-test.err
+exit $fail

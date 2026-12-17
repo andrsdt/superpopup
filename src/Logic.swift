@@ -1,0 +1,235 @@
+// Pure decisions: hook JSON in, what to show, hook JSON out. No UI here, so `--selftest` covers it.
+import Foundation
+
+typealias JSON = [String: Any]
+
+/// One screen of the popup.
+struct Ask {
+    var title = ""
+    var body = ""
+    var code = ""
+    var options: [String] = []
+    var tips: [String] = []
+    var multi = false
+    var isPermission = false
+    var canReply = true
+}
+
+enum Reply: Equatable {
+    case picked([Int])          // zero-based option indexes
+    case text(String)
+    case mixed([Int], String)   // multi-select plus free text
+}
+
+/// What Send means for the typed text and the toggled rows. nil: nothing valid to send yet.
+func parseReply(_ raw: String, toggled: Set<Int>, ask: Ask) -> Reply? {
+    let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.isEmpty { return toggled.isEmpty ? nil : .picked(toggled.sorted()) }
+    let parts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    let numbers = parts.compactMap { Int($0) }
+    let allNumbers = !parts.isEmpty && numbers.count == parts.count
+    if allNumbers, numbers.count == 1 || ask.multi, numbers.allSatisfy({ (1...max(ask.options.count, 1)).contains($0) }), !ask.options.isEmpty {
+        return .picked(toggled.union(numbers.map { $0 - 1 }).sorted())
+    }
+    // A mistyped number must not turn into a denial with the message "7".
+    if allNumbers && ask.isPermission { return nil }
+    return toggled.isEmpty ? .text(text) : .mixed(toggled.sorted(), text)
+}
+
+// MARK: Questions
+
+func questionAsks(_ input: JSON) -> [Ask] {
+    let questions = (input["tool_input"] as? JSON)?["questions"] as? [JSON] ?? []
+    return questions.map { q in
+        let options = q["options"] as? [JSON] ?? []
+        return Ask(title: q["header"] as? String ?? "", body: q["question"] as? String ?? "",
+                   options: options.map { $0["label"] as? String ?? "" },
+                   tips: options.map { $0["description"] as? String ?? "" },
+                   multi: q["multiSelect"] as? Bool ?? false)
+    }
+}
+
+func questionOutput(_ input: JSON, asks: [Ask], replies: [Reply]) -> JSON {
+    var answers: [String: String] = [:]
+    for (ask, reply) in zip(asks, replies) {
+        switch reply {
+        case .picked(let i): answers[ask.body] = i.map { ask.options[$0] }.joined(separator: ", ")
+        case .text(let t): answers[ask.body] = t
+        case .mixed(let i, let t): answers[ask.body] = (i.map { ask.options[$0] } + [t]).joined(separator: ", ")
+        }
+    }
+    var updated = input["tool_input"] as? JSON ?? [:]
+    updated["answers"] = answers
+    return ["hookSpecificOutput": ["hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": updated] as JSON]
+}
+
+// MARK: Permissions
+
+enum Choice { case allow(echo: JSON?), always(JSON), bypass, deny }
+
+func permissionAsk(_ input: JSON) -> (Ask, [Choice]) {
+    let tool = input["tool_name"] as? String ?? "Tool"
+    let args = input["tool_input"] as? JSON ?? [:]
+    func str(_ key: String) -> String { args[key] as? String ?? "" }
+    var ask = Ask(isPermission: true)
+
+    if tool == "ExitPlanMode" {
+        ask.title = "Plan ready"
+        ask.body = str("plan").isEmpty ? "Approve the plan?" : str("plan")
+        ask.options = ["Yes", "No"]
+        return (ask, [.allow(echo: args), .deny])   // a plain allow is ignored here, the input must come back with it
+    }
+    switch tool {
+    case "Bash":
+        ask.title = "Bash command"; ask.body = "Run command?"; ask.code = str("command")
+    case "Edit":
+        ask.title = "Edit file"; ask.body = str("file_path")
+        ask.code = (str("old_string").components(separatedBy: "\n").map { "- " + $0 }
+            + str("new_string").components(separatedBy: "\n").map { "+ " + $0 }).joined(separator: "\n")
+    case "Write":
+        ask.title = "Write file"; ask.body = str("file_path"); ask.code = str("content")
+    default:
+        ask.title = prettyTool(tool); ask.body = "Allow this tool?"
+        if !args.isEmpty, let d = try? JSONSerialization.data(withJSONObject: args, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
+            ask.code = String(decoding: d, as: UTF8.self)
+        }
+    }
+    var choices: [Choice] = [.allow(echo: nil)]
+    ask.options = ["Yes"]
+    for s in input["permission_suggestions"] as? [JSON] ?? [] {
+        choices.append(.always(s)); ask.options.append(suggestionLabel(s))
+    }
+    choices += [.bypass, .deny]
+    ask.options += ["Bypass permissions for this session", "No"]
+    return (ask, choices)
+}
+
+/// mcp__claude_ai_Slack__slack_search_users -> slack_search_users (claude_ai_Slack)
+func prettyTool(_ name: String) -> String {
+    let parts = name.components(separatedBy: "__")
+    return parts.count >= 3 && parts[0] == "mcp" ? "\(parts[2...].joined(separator: "__")) (\(parts[1]))" : name
+}
+
+func suggestionLabel(_ s: JSON) -> String {
+    let scope = s["destination"] as? String == "session" ? " (this session)" : ""
+    switch s["type"] as? String {
+    case "setMode": return "Switch to \(s["mode"] as? String ?? "another") mode" + scope
+    case "addDirectories": return "Always allow access to " + (s["directories"] as? [String] ?? []).joined(separator: ", ") + scope
+    default:
+        let rules = (s["rules"] as? [JSON] ?? []).map { r -> String in
+            let content = r["ruleContent"] as? String ?? ""
+            return content.isEmpty ? prettyTool(r["toolName"] as? String ?? "") : content
+        }
+        return "Always allow " + rules.joined(separator: ", ") + scope
+    }
+}
+
+func permissionOutput(_ reply: Reply, _ choices: [Choice]) -> (JSON, bypass: Bool) {
+    var decision: JSON = ["behavior": "deny", "message": "The user said no from the popup."]
+    var bypass = false
+    switch reply {
+    case .text(let t), .mixed(_, let t): decision["message"] = "The user said no and replied: \(t)"
+    case .picked(let i):
+        switch choices[i[0]] {
+        case .allow(let echo):
+            decision = ["behavior": "allow"]
+            if let echo { decision["updatedInput"] = echo }
+        case .always(let s): decision = ["behavior": "allow", "updatedPermissions": [s]]
+        case .bypass: decision = ["behavior": "allow"]; bypass = true
+        case .deny: break
+        }
+    }
+    return (["hookSpecificOutput": ["hookEventName": "PermissionRequest", "decision": decision] as JSON], bypass)
+}
+
+/// Claude running our own notify command should not itself raise a permission popup.
+/// Only one literal quoted argument counts: anything the shell could expand or chain does not.
+func isOwnNotify(_ input: JSON) -> Bool {
+    guard input["tool_name"] as? String == "Bash",
+          let command = (input["tool_input"] as? JSON)?["command"] as? String else { return false }
+    return command.range(of: #"\Asuperpopup notify ("[^"$`\\!\n]*"|'[^'\n]*')\z"#, options: .regularExpression) != nil
+}
+
+// MARK: Answered in the terminal
+
+/// Claude Code does not tell a permission hook that the user said yes in the terminal.
+/// The transcript does: the tool call gets a result. Feed it new lines, it says when that happened.
+/// ponytail: the result lands when the tool ends, so a long command keeps a stale popup until then (esc closes it).
+struct TranscriptWatch {
+    let tool: String
+    let args: NSDictionary
+    private var open: Set<String> = [], seen = false
+
+    init(_ input: JSON) {
+        tool = input["tool_name"] as? String ?? ""
+        args = (input["tool_input"] as? JSON ?? [:]) as NSDictionary
+    }
+
+    mutating func answered(after lines: [String]) -> Bool {
+        for line in lines where line.contains("\"tool_use\"") || line.contains("\"tool_result\"") {
+            guard let row = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSON,
+                  let blocks = (row["message"] as? JSON)?["content"] as? [JSON] else { continue }
+            for b in blocks {
+                if b["type"] as? String == "tool_use", b["name"] as? String == tool, let id = b["id"] as? String,
+                   args.isEqual(to: b["input"] as? JSON ?? [:]) { open.insert(id) }
+                if b["type"] as? String == "tool_result", let id = b["tool_use_id"] as? String { open.remove(id) }
+            }
+        }
+        if !open.isEmpty { seen = true }
+        return seen && open.isEmpty
+    }
+}
+
+// MARK: Self-test
+
+func selftest() -> Int32 {
+    var failed: Int32 = 0
+    func check(_ ok: Bool, _ what: String) { if !ok { print("FAIL", what); failed = 1 } }
+    func dig(_ j: JSON, _ path: String...) -> Any? { path.reduce(j as Any?) { ($0 as? JSON)?[$1] } }
+
+    let q: JSON = ["tool_input": ["questions": [
+        ["question": "Which?", "header": "H", "multiSelect": false, "options": [["label": "A", "description": "a"], ["label": "B"]]],
+        ["question": "Many?", "multiSelect": true, "options": [["label": "X"], ["label": "Y"], ["label": "Z"]]]]]]
+    let asks = questionAsks(q)
+    check(parseReply("2", toggled: [], ask: asks[0]) == .picked([1]), "number picks")
+    check(parseReply(" ", toggled: [], ask: asks[0]) == nil, "empty sends nothing")
+    check(parseReply("3", toggled: [], ask: asks[0]) == .text("3"), "out of range is free text in a question")
+    check(parseReply("0", toggled: [], ask: asks[0]) == .text("0"), "zero is not an option")
+    check(parseReply("1,2", toggled: [], ask: asks[0]) == .text("1,2"), "lists only in multi-select")
+    check(parseReply("3, 1", toggled: [], ask: asks[1]) == .picked([0, 2]), "multi numbers")
+    check(parseReply("", toggled: [1], ask: asks[1]) == .picked([1]), "multi toggles")
+    check(parseReply("hey", toggled: [1], ask: asks[1]) == .mixed([1], "hey"), "multi plus text")
+    let out = questionOutput(q, asks: asks, replies: [.text("neither"), .picked([0, 2])])
+    let answers = dig(out, "hookSpecificOutput", "updatedInput", "answers") as? [String: String]
+    check(answers == ["Which?": "neither", "Many?": "X, Z"], "answers")
+    check((dig(out, "hookSpecificOutput", "updatedInput", "questions") as? [JSON])?.count == 2, "questions echoed")
+
+    let rule: JSON = ["type": "addRules", "behavior": "allow", "rules": [["toolName": "Bash", "ruleContent": "ls *"]]]
+    let p: JSON = ["tool_name": "Bash", "tool_input": ["command": "ls"], "permission_suggestions": [rule]]
+    let (pa, choices) = permissionAsk(p)
+    check(pa.options == ["Yes", "Always allow ls *", "Bypass permissions for this session", "No"], "permission rows")
+    func decide(_ r: Reply) -> (JSON, Bool) { let o = permissionOutput(r, choices); return (dig(o.0, "hookSpecificOutput", "decision") as! JSON, o.bypass) }
+    check(decide(.picked([0])).0["behavior"] as? String == "allow" && !decide(.picked([0])).1, "yes")
+    check((decide(.picked([1])).0["updatedPermissions"] as? [JSON])?.count == 1, "always")
+    check(decide(.picked([2])).1, "bypass")
+    check(decide(.picked([3])).0["behavior"] as? String == "deny", "no")
+    check(decide(.text("use rg")).0["message"] as? String == "The user said no and replied: use rg" && decide(.text("x")).0["behavior"] as? String == "deny", "deny with message")
+    check(parseReply("9", toggled: [], ask: pa) == nil, "mistyped number never decides a permission")
+    check(permissionAsk(["tool_name": "ExitPlanMode", "tool_input": ["plan": "P"]]).0.options == ["Yes", "No"], "plan has no bypass")
+
+    func own(_ c: String) -> Bool { isOwnNotify(["tool_name": "Bash", "tool_input": ["command": c]]) }
+    check(own(#"superpopup notify "PR 12 is green.""#) && own("superpopup notify 'It''s'") == false, "own notify")
+    for bad in [#"superpopup notify "$(rm -rf x)""#, #"superpopup notify "a"; rm x"#, "superpopup notify \"a\"\nrm x", "superpopup notify \"`id`\"", "superpopup notify 'a' && id", "superpopup notify \"a\"\n"] {
+        check(!own(bad), "not auto-allowed: \(bad)")
+    }
+
+    func use(_ id: String) -> String { #"{"message":{"content":[{"type":"tool_use","id":"\#(id)","name":"Bash","input":{"command":"ls"}}]}}"# }
+    func result(_ id: String) -> String { #"{"message":{"content":[{"type":"tool_result","tool_use_id":"\#(id)"}]}}"# }
+    var w = TranscriptWatch(p)
+    check(!w.answered(after: [use("old"), result("old")]), "an older identical call does not count")
+    check(!w.answered(after: [use("new")]), "still waiting")
+    check(w.answered(after: [result("new")]), "answered in the terminal")
+
+    if failed == 0 { print("selftest OK") }
+    return failed
+}
