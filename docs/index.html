@@ -82,7 +82,7 @@
   .log { min-height: 26px; margin: 16px 0 0 4px; font-size: 15px; font-weight: 600; }
   .log:empty::before { content: "Try it: press 1, 2 or 3, or type an answer."; font-weight: 400; color: var(--soft); }
 
-  .popup.gone { animation: sink .45s cubic-bezier(.5, 0, .75, 0) both; pointer-events: none; }
+  .popup.gone { animation: sink .225s cubic-bezier(.5, 0, .75, 0) both; pointer-events: none; }
   .popup.enter { animation: rise .5s cubic-bezier(.2, .9, .25, 1.15) both; }
   @keyframes rise { from { opacity: 0; transform: translateY(26px) scale(.97); } }
   @keyframes sink { to { opacity: 0; transform: translateY(26px) scale(.97); } }
