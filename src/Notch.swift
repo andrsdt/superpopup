@@ -391,10 +391,16 @@ final class Presenter {
                           to: .init(shape: c.frame.insetBy(dx: shadowPad, dy: shadowPad), image: c.frame, ink: 0, radius: 18.s))
             n.panel.animationBehavior = .none; n.bar.animationBehavior = .none
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { n.panel.orderOut(nil); n.bar.orderOut(nil) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [self] in   // once the wobble has settled
-                c.alphaValue = 1; c.makeKeyAndOrderFront(nil)
+            // A picture cannot hold the glass, so the real card fades in over the landing morph instead of replacing it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [self] in
+                // The card goes on top and only fades in, so the two never thin each other out mid-fade.
+                m.level = NSWindow.Level(rawValue: c.level.rawValue - 1)
+                c.makeKeyAndOrderFront(nil)
                 card = c; notch = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { m.orderOut(nil); self.busy = false }
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.3; ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    c.animator().alphaValue = 1
+                }, completionHandler: { m.orderOut(nil); self.busy = false })
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if !self.popup.closing && !self.inNotch { self.popup.live = true } }
             }
         }
