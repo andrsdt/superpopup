@@ -295,9 +295,7 @@ final class Panel: NSPanel {
     var popup: Popup!
     var fixed = false   // the notch window: never dragged, and allowed over the menu bar
     var overMenuBar = false   // the card: its clear top band reaches the top of the screen (see present)
-    var gliding = false
     var fit: () -> Void = {}
-    var pin: (NSScreen) -> NSRect = { _ in .zero }   // hang from the top centre of this screen; returns the frame there
     var card: NSRect { (contentView?.subviews.first?.frame ?? .zero).insetBy(dx: shadowPad, dy: shadowPad) }   // the blocks, in window points
     override var canBecomeKey: Bool { true }
     override func constrainFrameRect(_ r: NSRect, to s: NSScreen?) -> NSRect { fixed || overMenuBar ? r : super.constrainFrameRect(r, to: s) }
@@ -441,11 +439,10 @@ func present(_ popup: Popup, appear: Bool = true, top: NSScreen? = nil, onDock: 
         resizing = false
     }
     panel.fit = fit
-    panel.pin = { s in pinned = s; return target() }
     host.postsFrameChangedNotifications = true
     Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in if !popup.holdLayout && panel.isVisible { fit() } }   // follows text and question changes; not once docked
     NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { _ in
-        guard !resizing, !panel.gliding, panel.frame.origin != origin else { return }
+        guard !resizing, panel.frame.origin != origin else { return }
         pinned = nil
         origin = panel.frame.origin
         save("origin", [origin.x, origin.y])
