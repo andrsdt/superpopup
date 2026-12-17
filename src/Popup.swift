@@ -179,6 +179,7 @@ struct CodeBlock: View {
 
 struct PopupView: View {
     @ObservedObject var popup: Popup
+    var onDock: (() -> Void)? = nil
     @FocusState private var focused: Bool
     @State private var contentHeight: CGFloat = 0
     let maxContent: CGFloat
@@ -186,11 +187,21 @@ struct PopupView: View {
     var body: some View {
         let ask = popup.ask
         VStack(alignment: .leading, spacing: 7.s) {
-            HStack(spacing: 8.s) {
-                Logo()
-                Text(popup.header).font(.system(size: 9.5.s, weight: .semibold)).foregroundStyle(Color(0xeeeeee)).lineLimit(1)
+            HStack(spacing: 6.s) {
+                HStack(spacing: 8.s) {
+                    Logo()
+                    Text(popup.header).font(.system(size: 9.5.s, weight: .semibold)).foregroundStyle(Color(0xeeeeee)).lineLimit(1)
+                }
+                .padding(.leading, 10.s).padding(.trailing, 9.5.s).frame(height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 13.s))
+                Spacer(minLength: 0)
+                if let onDock {
+                    Button(action: onDock) {
+                        Image(systemName: "menubar.rectangle").font(.system(size: 10.s, weight: .medium)).foregroundStyle(Color(0xdededd))
+                            .frame(width: 28.5.s, height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 14.25.s))
+                    }
+                    .buttonStyle(.plain).help("Move to the notch").accessibilityLabel("Move to the notch")
+                }
             }
-            .padding(.leading, 10.s).padding(.trailing, 9.5.s).frame(height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 13.s))
 
             VStack(spacing: 0.s) {
                 ScrollView {
@@ -343,22 +354,21 @@ func show(_ popup: Popup) {
     waitingFile = tempDir + "superpopup.waiting.\(getpid())"
     FileManager.default.createFile(atPath: waitingFile!, contents: nil)
     atexit { if let f = waitingFile { unlink(f) } }
-    var panel: Panel?
     Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { timer in
         // Never open under someone's fingers: wait for a pause in typing.
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
         guard idle > 0.8, lock < 0 || flock(lock, LOCK_EX | LOCK_NB) == 0 else { return }
         timer.invalidate()
-        panel = notchStyle ? presentNotch(popup) : present(popup)
+        presenter = Presenter(popup); presenter!.start()
     }
-    withExtendedLifetime(panel) { app.run() }
+    app.run()
 }
 
-private func present(_ popup: Popup) -> Panel {
+func present(_ popup: Popup, appear: Bool = true, onDock: (() -> Void)? = nil) -> Panel {
     let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     panel.popup = popup
     let screen = NSScreen.main ?? NSScreen.screens[0]
-    let host = NSHostingView(rootView: PopupView(popup: popup, maxContent: screen.visibleFrame.height * 0.45))
+    let host = NSHostingView(rootView: PopupView(popup: popup, onDock: onDock, maxContent: screen.visibleFrame.height * 0.45))
     host.sizingOptions = [.intrinsicContentSize]
     panel.contentView = host
     panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false   // the blocks draw their own
@@ -389,13 +399,11 @@ private func present(_ popup: Popup) -> Panel {
         save("origin", [origin.x, origin.y])
     }
     host.layoutSubtreeIfNeeded(); fit()
+    guard appear else { return panel }   // the presenter brings it in after a morph
     panel.alphaValue = 0
     panel.makeKeyAndOrderFront(nil)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { fit(); panel.alphaValue = 1 }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { popup.live = true }
-    #if TESTING
-    Script.run(panel, popup)
-    #endif
     return panel
 }
 
@@ -411,7 +419,8 @@ var testNotch: NotchState?
 
 /// Test builds only: SUPERPOPUP_KEYS="wait 1;type hello;return" drives the real window from inside.
 enum Script {
-    static func run(_ panel: Panel, _ popup: Popup) {
+    static func run(_ panelOf: @escaping () -> Panel, _ popup: Popup) {
+        var panel: Panel { panelOf() }
         guard let script = env["SUPERPOPUP_KEYS"] else { return }
         var at = 0.8
         func key(_ chars: String, _ code: UInt16) {
@@ -442,6 +451,14 @@ enum Script {
                     FileHandle.standardError.write(Data("moved=\(panel.frame.origin.x - before.x),\(panel.frame.origin.y - before.y)\n".utf8))
                 }
                 at += 0.5
+            case "dock", "detach":
+                DispatchQueue.main.asyncAfter(deadline: .now() + at) {
+                    if p[0] == "dock" { presenter?.toNotch() } else { presenter?.toCard() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        FileHandle.standardError.write(Data("\(p[0]) notch=\(presenter?.inNotch ?? false) key=\(panel.isKeyWindow) visible=\(panel.isVisible) windows=\(NSApp.windows.filter(\.isVisible).count)\n".utf8))
+                    }
+                }
+                at += 1.5
             case "minimize", "expand":
                 let m = p[0] == "minimize"
                 DispatchQueue.main.asyncAfter(deadline: .now() + at) {

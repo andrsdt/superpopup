@@ -4,7 +4,8 @@ import AppKit
 // Proof of concept: the popup grows out of the MacBook notch, the way the Dynamic Island grows on iPhone.
 // SUPERPOPUP_STYLE=card brings back the floating card.
 
-let notchStyle = env["SUPERPOPUP_STYLE"] != "card"
+/// Which look a new popup opens in: the last one used, unless SUPERPOPUP_STYLE says card or notch.
+var prefersNotch: Bool { (env["SUPERPOPUP_STYLE"] ?? store.string(forKey: "mode") ?? "notch") == "notch" }
 private let accent = Color(0xf0875e)            // the logo's orange
 private let islandWidth: CGFloat = 440
 private let windowSize = NSSize(width: 540, height: 560)   // room for the open island and its shadow
@@ -14,6 +15,7 @@ private let earWidth: CGFloat = 46                          // minimized: what s
 final class NotchState: ObservableObject {
     @Published var minimized = store.bool(forKey: "notch.minimized")
     @Published var pending = max(1, pendingCount())
+    @Published var leaving = false   // detaching: fold into the notch before the card drops out of it
     var onChange: (Bool) -> Void = { _ in }
     init() {
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.pending = max(1, pendingCount()) }
@@ -140,12 +142,13 @@ struct NotchView: View {
     @ObservedObject var state: NotchState
     let notch: NotchGeometry
     let maxContent: CGFloat
+    var onDetach: () -> Void = {}
     @State private var open = false
     @State private var contentHeight: CGFloat = 0
     @FocusState private var focused: Bool
 
     var body: some View {
-        let shown = open && !popup.closing
+        let shown = open && !popup.closing && !state.leaving
         let expanded = shown && !state.minimized, compact = shown && state.minimized
         content
             .frame(width: islandWidth, alignment: .top)
@@ -167,6 +170,7 @@ struct NotchView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { withAnimation(.spring(response: 0.5, dampingFraction: 0.74)) { open = true } }
             }
             .animation(.spring(response: 0.36, dampingFraction: 0.9), value: popup.closing)
+            .animation(.spring(response: 0.34, dampingFraction: 0.9), value: state.leaving)
             .animation(.smooth(duration: 0.3), value: popup.index)
             .onChange(of: popup.index) { focused = true }
             .onChange(of: state.minimized) { if !state.minimized { focused = true } }
@@ -185,6 +189,11 @@ struct NotchView: View {
                 if parts.count > 1 {
                     Text(parts[1]).font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
                 }
+                Button(action: onDetach) {
+                    Image(systemName: "macwindow").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
+                        .frame(width: 20, height: 20).background(.white.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.plain).help("Detach into a floating window").accessibilityLabel("Detach")
                 Button { state.set(minimized: true) } label: {
                     Image(systemName: "chevron.up").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.7))
                         .frame(width: 20, height: 20).background(.white.opacity(0.12), in: Circle())
@@ -264,9 +273,9 @@ struct NotchView: View {
     }
 }
 
-private var notchBar: NSPanel?   // kept alive for the life of the process
+struct NotchWindows { let panel: Panel, bar: NSPanel, state: NotchState }
 
-func presentNotch(_ popup: Popup) -> Panel {
+func presentNotch(_ popup: Popup, onDetach: @escaping () -> Void) -> NotchWindows {
     let notch = NotchGeometry.find(), screen = notch.screen
     popup.closeDelay = 0.4   // long enough for the island to fold back into the notch
     let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -275,7 +284,7 @@ func presentNotch(_ popup: Popup) -> Panel {
     #if TESTING
     testNotch = state
     #endif
-    let host = NSHostingView(rootView: NotchView(popup: popup, state: state, notch: notch, maxContent: screen.frame.height * 0.18))
+    let host = NSHostingView(rootView: NotchView(popup: popup, state: state, notch: notch, maxContent: screen.frame.height * 0.18, onDetach: onDetach))
     panel.contentView = host
     panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
     panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)   // over the menu bar
@@ -309,10 +318,121 @@ func presentNotch(_ popup: Popup) -> Panel {
         }
     }
     if state.minimized { bar.orderFrontRegardless() } else { panel.makeKeyAndOrderFront(nil); goLive() }
-    withExtendedLifetime(bar) {}
-    notchBar = bar
-    #if TESTING
-    Script.run(panel, popup)
-    #endif
-    return panel
+    return NotchWindows(panel: panel, bar: bar, state: state)
+}
+
+// MARK: - Switching between the floating card and the notch
+
+var presenter: Presenter?
+
+/// Owns whichever look the popup has, and morphs one into the other: the card darkens and is pulled up into
+/// the notch, where the island springs out; or the island folds in and the card drops out of the notch.
+final class Presenter {
+    let popup: Popup
+    private(set) var inNotch = prefersNotch
+    private var card: Panel?
+    private var notch: NotchWindows?
+    private let cardCloseDelay: TimeInterval
+    private var busy = false
+
+    init(_ popup: Popup) { self.popup = popup; cardCloseDelay = popup.closeDelay }
+
+    var current: Panel { notch?.panel ?? card! }
+
+    func start() {
+        if inNotch { notch = presentNotch(popup, onDetach: { [unowned self] in toCard() }) }
+        else { card = present(popup, onDock: { [unowned self] in toNotch() }) }
+        #if TESTING
+        Script.run({ [unowned self] in current }, popup)
+        #endif
+    }
+
+    func toNotch() {
+        guard !inNotch, !busy, !popup.closing, let card else { return }
+        busy = true; inNotch = true; save("mode", "notch"); popup.live = false
+        let target = notchRect()
+        let m = morph(snapshot(card), from: .init(shape: card.frame.insetBy(dx: shadowPad, dy: shadowPad), image: card.frame, ink: 0, radius: 18.s),
+                      to: .init(shape: target, image: target, ink: 1, radius: 10))
+        card.animationBehavior = .none
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { card.orderOut(nil) }   // the morph is on screen by now
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) { [self] in
+            notch = presentNotch(popup, onDetach: { [unowned self] in toCard() })   // grows out of the notch the morph ended in
+            self.card = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [self] in
+                m.orderOut(nil); busy = false
+                if let n = notch, !n.state.minimized { n.panel.makeKeyAndOrderFront(nil) }   // the card took the keyboard with it
+            }
+        }
+    }
+
+    func toCard() {
+        guard inNotch, !busy, !popup.closing, let n = notch else { return }
+        busy = true; inNotch = false; save("mode", "card"); popup.live = false
+        popup.closeDelay = cardCloseDelay
+        n.state.leaving = true   // the island folds back into the notch first
+        let c = present(popup, appear: false, onDock: { [unowned self] in toNotch() })
+        c.alphaValue = 0; c.orderFrontRegardless()   // laid out and drawable, so it can be pictured for the morph
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [self] in
+            let start = notchRect()
+            let m = morph(snapshot(c), from: .init(shape: start, image: start, ink: 1, radius: 10),
+                          to: .init(shape: c.frame.insetBy(dx: shadowPad, dy: shadowPad), image: c.frame, ink: 0, radius: 18.s))
+            n.panel.animationBehavior = .none; n.bar.animationBehavior = .none
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { n.panel.orderOut(nil); n.bar.orderOut(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [self] in
+                c.alphaValue = 1; c.makeKeyAndOrderFront(nil)
+                card = c; notch = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { m.orderOut(nil); self.busy = false }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if !self.popup.closing && !self.inNotch { self.popup.live = true } }
+            }
+        }
+    }
+
+    private func notchRect() -> NSRect {
+        let g = NotchGeometry.find(), f = g.screen.frame
+        return NSRect(x: f.midX - g.size.width / 2, y: f.maxY - g.size.height, width: g.size.width, height: g.size.height)
+    }
+}
+
+private func snapshot(_ w: NSWindow) -> NSImage? {
+    guard let v = w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
+    v.cacheDisplay(in: v.bounds, to: rep)
+    let img = NSImage(size: v.bounds.size); img.addRepresentation(rep); return img
+}
+
+struct MorphEnd { var shape: NSRect; var image: NSRect; var ink: Double; var radius: CGFloat }
+
+/// A click-through window over both ends that plays the morph once.
+private func morph(_ image: NSImage?, from a: MorphEnd, to b: MorphEnd) -> NSPanel {
+    let area = a.image.union(b.image).union(a.shape).union(b.shape).insetBy(dx: -40, dy: -40)
+    func local(_ r: NSRect) -> CGRect { CGRect(x: r.minX - area.minX, y: area.maxY - r.maxY, width: r.width, height: r.height) }
+    func flip(_ e: MorphEnd) -> MorphEnd { MorphEnd(shape: local(e.shape), image: local(e.image), ink: e.ink, radius: e.radius) }
+    let w = NSPanel(contentRect: area, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    w.isOpaque = false; w.backgroundColor = .clear; w.hasShadow = false; w.ignoresMouseEvents = true; w.animationBehavior = .none
+    w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 3)
+    w.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+    w.contentView = NSHostingView(rootView: MorphView(image: image, a: flip(a), b: flip(b)))
+    w.setFrame(area, display: true); w.orderFrontRegardless()
+    return w
+}
+
+private struct MorphView: View {
+    let image: NSImage?, a: MorphEnd, b: MorphEnd
+    @State private var go = false
+    var body: some View {
+        let e = go ? b : a
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: e.radius, style: .continuous).fill(.black)
+                .opacity(e.ink).animation(.easeInOut(duration: 0.3), value: go)
+                .shadow(color: .black.opacity(0.35 * (1 - e.ink)), radius: 16)
+                .frame(width: e.shape.width, height: e.shape.height).offset(x: e.shape.minX, y: e.shape.minY)
+            if let image {
+                Image(nsImage: image).resizable()
+                    .opacity(1 - e.ink).blur(radius: 10 * e.ink).animation(.easeInOut(duration: 0.3), value: go)
+                    .frame(width: e.image.width, height: e.image.height).offset(x: e.image.minX, y: e.image.minY)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .animation(.spring(response: 0.5, dampingFraction: 0.84), value: go)
+        .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { go = true } }
+    }
 }
