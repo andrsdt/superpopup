@@ -15,6 +15,9 @@ final class NotchState: ObservableObject {
     @Published var minimized = store.bool(forKey: "notch.minimized")
     @Published var pending = max(1, pendingCount())
     var onChange: (Bool) -> Void = { _ in }
+    init() {
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.pending = max(1, pendingCount()) }
+    }
     func set(minimized m: Bool) {
         guard m != minimized else { return }
         withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) { minimized = m }
@@ -97,6 +100,41 @@ struct NotchOption: View {
     }
 }
 
+/// Minimized: the logo left of the notch, a pulsing orange dot and how many are waiting on the right.
+struct Ears: View {
+    @ObservedObject var state: NotchState
+    let notch: NotchGeometry
+    var body: some View {
+        HStack(spacing: 0) {
+            Logo()
+            Spacer(minLength: notch.size.width)
+            HStack(spacing: 5) {
+                Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(accent).symbolEffect(.pulse)
+                Text("\(state.pending)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(.white).contentTransition(.numericText())
+            }
+        }
+        .padding(.horizontal, 14).frame(width: notch.size.width + 2 * earWidth, height: notch.size.height)
+        .animation(.smooth, value: state.pending)
+        .accessibilityElement(children: .combine).accessibilityLabel("\(state.pending) waiting on you")
+    }
+}
+
+/// The minimized island on its own small window, drawn exactly like the open window's folded state,
+/// so swapping one window for the other shows nothing.
+struct NotchBar: View {
+    @ObservedObject var state: NotchState
+    let notch: NotchGeometry
+    var body: some View {
+        Ears(state: state, notch: notch)
+            .background(.black).clipShape(NotchShape(top: 6, bottom: 12))
+            .contentShape(Rectangle()).onTapGesture { state.set(minimized: false) }
+            .help("Claude Code is waiting on you. Click to open.")
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .environment(\.colorScheme, .dark)
+    }
+}
+
 struct NotchView: View {
     @ObservedObject var popup: Popup
     @ObservedObject var state: NotchState
@@ -114,7 +152,7 @@ struct NotchView: View {
             .fixedSize(horizontal: false, vertical: true)
             .opacity(expanded ? 1 : 0).blur(radius: expanded ? 0 : 10).scaleEffect(expanded ? 1 : 0.86, anchor: .top)
             .allowsHitTesting(expanded)
-            .overlay(alignment: .top) { ears.opacity(compact ? 1 : 0).blur(radius: compact ? 0 : 6) }
+            .overlay(alignment: .top) { Ears(state: state, notch: notch).opacity(compact ? 1 : 0).blur(radius: compact ? 0 : 6) }
             .frame(width: expanded ? islandWidth : compact ? notch.size.width + 2 * earWidth : notch.size.width,
                    height: expanded ? nil : notch.size.height, alignment: .top)
             .background(.black)
@@ -132,24 +170,7 @@ struct NotchView: View {
             .animation(.smooth(duration: 0.3), value: popup.index)
             .onChange(of: popup.index) { focused = true }
             .onChange(of: state.minimized) { if !state.minimized { focused = true } }
-            .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in state.pending = max(1, pendingCount()) }
             .help(compact ? "Claude Code is waiting on you. Click to open." : "")
-    }
-
-    /// Minimized: the logo left of the notch, a pulsing orange dot and how many are waiting on the right.
-    private var ears: some View {
-        HStack(spacing: 0) {
-            Logo()
-            Spacer(minLength: notch.size.width)
-            HStack(spacing: 5) {
-                Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(accent).symbolEffect(.pulse)
-                Text("\(state.pending)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
-                    .foregroundStyle(.white).contentTransition(.numericText())
-            }
-        }
-        .padding(.horizontal, 14).frame(width: notch.size.width + 2 * earWidth, height: notch.size.height)
-        .animation(.smooth, value: state.pending)
-        .accessibilityElement(children: .combine).accessibilityLabel("\(state.pending) waiting on you")
     }
 
     private var content: some View {
@@ -243,6 +264,8 @@ struct NotchView: View {
     }
 }
 
+private var notchBar: NSPanel?   // kept alive for the life of the process
+
 func presentNotch(_ popup: Popup) -> Panel {
     let notch = NotchGeometry.find(), screen = notch.screen
     popup.closeDelay = 0.4   // long enough for the island to fold back into the notch
@@ -259,29 +282,35 @@ func presentNotch(_ popup: Popup) -> Panel {
     panel.hidesOnDeactivate = false
     panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
     panel.title = "Superpopup"
-    // Open: room for the island. Minimized: only the ears, so the rest of the top of the screen stays clickable.
     func frame(_ size: NSSize) -> NSRect {
         NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height, width: size.width, height: size.height)
     }
-    let small = frame(NSSize(width: notch.size.width + 2 * earWidth + 24, height: notch.size.height + 4))
+    panel.setFrame(frame(windowSize), display: false)   // never resized, so the island always grows from the notch
+
+    // Minimized, a second small window holds only the ears: the top of the screen stays clickable,
+    // and the keyboard goes back to the app in front once the big one is ordered out.
+    let bar = NSPanel(contentRect: frame(NSSize(width: notch.size.width + 2 * earWidth + 24, height: notch.size.height + 4)),
+                      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    bar.contentView = NSHostingView(rootView: NotchBar(state: state, notch: notch))
+    bar.isOpaque = false; bar.backgroundColor = .clear; bar.hasShadow = false
+    bar.level = panel.level; bar.hidesOnDeactivate = false; bar.collectionBehavior = panel.collectionBehavior
+
     func goLive() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if !popup.closing && !state.minimized { popup.live = true } } }
     state.onChange = { minimized in
         if minimized {
             popup.live = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {   // once the island has folded down to the ears
                 guard state.minimized else { return }
-                // Hand the keyboard back to whatever was in front, then stay up as the small ears.
-                panel.orderOut(nil); panel.setFrame(small, display: true); panel.orderFrontRegardless()
+                bar.orderFrontRegardless(); panel.orderOut(nil)        // the bar first, so there is no gap
             }
         } else {
-            panel.setFrame(frame(windowSize), display: true); panel.makeKeyAndOrderFront(nil); goLive()
+            panel.makeKeyAndOrderFront(nil); goLive()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if !state.minimized { bar.orderOut(nil) } }
         }
     }
-    if state.minimized {
-        panel.setFrame(small, display: true); panel.orderFrontRegardless()
-    } else {
-        panel.setFrame(frame(windowSize), display: true); panel.makeKeyAndOrderFront(nil); goLive()
-    }
+    if state.minimized { bar.orderFrontRegardless() } else { panel.makeKeyAndOrderFront(nil); goLive() }
+    withExtendedLifetime(bar) {}
+    notchBar = bar
     #if TESTING
     Script.run(panel, popup)
     #endif
