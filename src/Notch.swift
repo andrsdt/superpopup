@@ -367,7 +367,7 @@ final class Presenter {
         let m = morph(snapshot(card), from: .init(shape: card.frame.insetBy(dx: shadowPad, dy: shadowPad), image: card.frame, ink: 0, radius: 18.s),
                       to: .init(shape: target, image: target, ink: 1, radius: 10))
         card.animationBehavior = .none
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { card.orderOut(nil) }   // the morph is on screen by now
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.15; card.animator().alphaValue = 0 }, completionHandler: { card.orderOut(nil) })
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [self] in
             notch = presentNotch(popup, onDetach: { [unowned self] in toCard() })   // grows out of the notch the morph ended in
             self.card = nil
@@ -397,10 +397,14 @@ final class Presenter {
                 m.level = NSWindow.Level(rawValue: c.level.rawValue - 1)
                 c.makeKeyAndOrderFront(nil)
                 card = c; notch = nil
+                // The glass blurs what is right behind it, the morph included: fade that out too, never cut it.
                 NSAnimationContext.runAnimationGroup({ ctx in
                     ctx.duration = 0.3; ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                     c.animator().alphaValue = 1
-                }, completionHandler: { m.orderOut(nil); self.busy = false })
+                }, completionHandler: {
+                    NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; m.animator().alphaValue = 0 },
+                                                        completionHandler: { m.orderOut(nil); self.busy = false })
+                })
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if !self.popup.closing && !self.inNotch { self.popup.live = true } }
             }
         }
@@ -434,14 +438,12 @@ private func morph(_ image: NSImage?, from a: MorphEnd, to b: MorphEnd) -> NSPan
     return w
 }
 
-/// The morph, drawn frame by frame. Like two iPhones sharing a contact, quietly: the card and the notch stay joined
-/// by a liquid neck that stretches and snaps. Position and size
-/// ride two springs, the size one a little looser, so it lands with a slight wobble.
+/// The morph, drawn frame by frame: the card's shape and the notch's black blend into each other while it moves.
+/// Position and size ride two springs, the size one a little looser, so it lands with a slight wobble.
 private struct MorphView: View {
     let image: NSImage?, a: MorphEnd, b: MorphEnd
     @State private var start = Date()
     var toNotch: Bool { b.ink > a.ink }
-    var anchor: CGRect { toNotch ? b.shape : a.shape }
 
     var body: some View {
         TimelineView(.animation) { tl in
@@ -461,27 +463,13 @@ private struct MorphView: View {
 
     private func draw(_ ctx: inout GraphicsContext, _ t: Double) {
         let blob = frame(t, a.shape, b.shape), pic = frame(t, a.image, b.image)
-        let ink = toNotch ? smooth(t, 0, 0.28) : 1 - smooth(t, 0.12, 0.42)
-        let goo = toNotch ? ink * (1 - smooth(t, 0.55, 0.7)) : ink
+        let ink = toNotch ? smooth(t, 0, 0.28) : 1 - smooth(t, 0.04, 0.3)
         let radius = a.radius + (b.radius - a.radius) * CGFloat(min(1, max(0, spring(t, response: 0.5, damping: 0.6))))
 
-        // The liquid: blurred then cut at half alpha, so the notch, the neck and the card melt into one shape.
-        if goo > 0.01 {
-            ctx.drawLayer { l in
-                l.opacity = goo
-                l.addFilter(.alphaThreshold(min: 0.5, color: .black)); l.addFilter(.blur(radius: 9))
-                l.fill(Path(roundedRect: anchor, cornerRadius: 10, style: .continuous), with: .color(.black))
-                l.fill(Path(roundedRect: blob, cornerRadius: radius, style: .continuous), with: .color(.black))
-                let top = CGPoint(x: anchor.midX, y: anchor.maxY - 4), end = CGPoint(x: blob.midX, y: blob.minY + 4)
-                let hold = max(0, 1 - hypot(end.x - top.x, end.y - top.y) / 330)   // the neck thins with distance, then snaps
-                if hold > 0 {
-                    for i in 0...16 {
-                        let u = Double(i) / 16, r = 15 * hold * (0.45 + 0.55 * abs(2 * u - 1))
-                        let c = CGPoint(x: top.x + (end.x - top.x) * u, y: top.y + (end.y - top.y) * u)
-                        l.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(.black))
-                    }
-                }
-            }
+        // The shape: notch black that turns into the card, or the card turning into notch black.
+        if ink > 0.01 {
+            var l = ctx; l.opacity = ink
+            l.fill(Path(roundedRect: blob, cornerRadius: radius, style: .continuous), with: .color(.black))
         }
 
         // The card itself, dissolving into the liquid or out of it.
