@@ -8,6 +8,20 @@ let notchStyle = env["SUPERPOPUP_STYLE"] != "card"
 private let accent = Color(0xf0875e)            // the logo's orange
 private let islandWidth: CGFloat = 440
 private let windowSize = NSSize(width: 540, height: 560)   // room for the open island and its shadow
+private let earWidth: CGFloat = 46                          // minimized: what shows either side of the notch
+
+/// Minimized or open, shared by the view and the window. Minimized sticks across popups until one is opened again.
+final class NotchState: ObservableObject {
+    @Published var minimized = store.bool(forKey: "notch.minimized")
+    @Published var pending = max(1, pendingCount())
+    var onChange: (Bool) -> Void = { _ in }
+    func set(minimized m: Bool) {
+        guard m != minimized else { return }
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) { minimized = m }
+        save("notch.minimized", m ? true : nil)
+        onChange(m)
+    }
+}
 
 /// Where the notch is. Screens without one get a small pill that drops from the menu bar instead.
 struct NotchGeometry {
@@ -85,6 +99,7 @@ struct NotchOption: View {
 
 struct NotchView: View {
     @ObservedObject var popup: Popup
+    @ObservedObject var state: NotchState
     let notch: NotchGeometry
     let maxContent: CGFloat
     @State private var open = false
@@ -92,13 +107,19 @@ struct NotchView: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        let expanded = open && !popup.closing
+        let shown = open && !popup.closing
+        let expanded = shown && !state.minimized, compact = shown && state.minimized
         content
             .frame(width: islandWidth, alignment: .top)
             .fixedSize(horizontal: false, vertical: true)
             .opacity(expanded ? 1 : 0).blur(radius: expanded ? 0 : 10).scaleEffect(expanded ? 1 : 0.86, anchor: .top)
-            .frame(width: expanded ? islandWidth : notch.size.width, height: expanded ? nil : notch.size.height, alignment: .top)
+            .allowsHitTesting(expanded)
+            .overlay(alignment: .top) { ears.opacity(compact ? 1 : 0).blur(radius: compact ? 0 : 6) }
+            .frame(width: expanded ? islandWidth : compact ? notch.size.width + 2 * earWidth : notch.size.width,
+                   height: expanded ? nil : notch.size.height, alignment: .top)
             .background(.black)
+            .contentShape(Rectangle())
+            .onTapGesture { if compact { state.set(minimized: false) } }
             .clipShape(NotchShape(top: expanded ? 12 : 6, bottom: expanded ? 24 : 12))
             .shadow(color: .black.opacity(expanded ? 0.45 : 0), radius: 26, y: 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -110,6 +131,25 @@ struct NotchView: View {
             .animation(.spring(response: 0.36, dampingFraction: 0.9), value: popup.closing)
             .animation(.smooth(duration: 0.3), value: popup.index)
             .onChange(of: popup.index) { focused = true }
+            .onChange(of: state.minimized) { if !state.minimized { focused = true } }
+            .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in state.pending = max(1, pendingCount()) }
+            .help(compact ? "Claude Code is waiting on you. Click to open." : "")
+    }
+
+    /// Minimized: the logo left of the notch, a pulsing orange dot and how many are waiting on the right.
+    private var ears: some View {
+        HStack(spacing: 0) {
+            Logo()
+            Spacer(minLength: notch.size.width)
+            HStack(spacing: 5) {
+                Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(accent).symbolEffect(.pulse)
+                Text("\(state.pending)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(.white).contentTransition(.numericText())
+            }
+        }
+        .padding(.horizontal, 14).frame(width: notch.size.width + 2 * earWidth, height: notch.size.height)
+        .animation(.smooth, value: state.pending)
+        .accessibilityElement(children: .combine).accessibilityLabel("\(state.pending) waiting on you")
     }
 
     private var content: some View {
@@ -122,9 +162,13 @@ struct NotchView: View {
                 Text(parts[0]).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: notch.real ? notch.size.width + 12 : 12)
                 if parts.count > 1 {
-                    Label(parts[1], systemImage: "arrow.triangle.branch").font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.55)).lineLimit(1).labelStyle(.titleAndIcon)
+                    Text(parts[1]).font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
                 }
+                Button { state.set(minimized: true) } label: {
+                    Image(systemName: "chevron.up").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.7))
+                        .frame(width: 20, height: 20).background(.white.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.plain).help("Minimize to the notch").accessibilityLabel("Minimize")
             }
             .frame(height: notch.size.height)
             .padding(.horizontal, -10)   // the ears are narrow: use them up to the island's edge
@@ -204,17 +248,40 @@ func presentNotch(_ popup: Popup) -> Panel {
     popup.closeDelay = 0.4   // long enough for the island to fold back into the notch
     let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     panel.popup = popup; panel.fixed = true
-    let host = NSHostingView(rootView: NotchView(popup: popup, notch: notch, maxContent: screen.frame.height * 0.18))
+    let state = NotchState()
+    #if TESTING
+    testNotch = state
+    #endif
+    let host = NSHostingView(rootView: NotchView(popup: popup, state: state, notch: notch, maxContent: screen.frame.height * 0.18))
     panel.contentView = host
     panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
     panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)   // over the menu bar
     panel.hidesOnDeactivate = false
     panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
     panel.title = "Superpopup"
-    panel.setFrame(NSRect(x: screen.frame.midX - windowSize.width / 2, y: screen.frame.maxY - windowSize.height,
-                          width: windowSize.width, height: windowSize.height), display: true)
-    panel.makeKeyAndOrderFront(nil)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { if !popup.closing { popup.live = true } }
+    // Open: room for the island. Minimized: only the ears, so the rest of the top of the screen stays clickable.
+    func frame(_ size: NSSize) -> NSRect {
+        NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.maxY - size.height, width: size.width, height: size.height)
+    }
+    let small = frame(NSSize(width: notch.size.width + 2 * earWidth + 24, height: notch.size.height + 4))
+    func goLive() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if !popup.closing && !state.minimized { popup.live = true } } }
+    state.onChange = { minimized in
+        if minimized {
+            popup.live = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                guard state.minimized else { return }
+                // Hand the keyboard back to whatever was in front, then stay up as the small ears.
+                panel.orderOut(nil); panel.setFrame(small, display: true); panel.orderFrontRegardless()
+            }
+        } else {
+            panel.setFrame(frame(windowSize), display: true); panel.makeKeyAndOrderFront(nil); goLive()
+        }
+    }
+    if state.minimized {
+        panel.setFrame(small, display: true); panel.orderFrontRegardless()
+    } else {
+        panel.setFrame(frame(windowSize), display: true); panel.makeKeyAndOrderFront(nil); goLive()
+    }
     #if TESTING
     Script.run(panel, popup)
     #endif
