@@ -170,7 +170,7 @@ struct NotchView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { withAnimation(.spring(response: 0.5, dampingFraction: 0.68)) { open = true } }
             }
             .animation(.spring(response: 0.36, dampingFraction: 0.9), value: popup.closing)
-            .animation(.spring(response: 0.26, dampingFraction: 0.9), value: state.leaving)   // docking and detaching take the same time
+            .animation(.spring(response: state.leaving ? 0.26 : 0.17, dampingFraction: 0.9), value: state.leaving)   // opens from a dock a little faster than it folds
             .animation(.smooth(duration: 0.3), value: popup.index)
             .onChange(of: popup.index) { focused = true }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
@@ -404,7 +404,7 @@ final class Presenter {
         n.panel.alphaValue = 1; n.show()   // in the notch, not open yet
         card.level = overMenuBar; card.orderFrontRegardless()   // over the menu bar on its way up; the island is above it
         let far = hypot(card.frame.midX - n.panel.frame.midX, card.frame.maxY - n.panel.frame.maxY)
-        let time = (0.2 + min(0.14, far / 6000)) * slow   // as long as the island's fold the other way; a little longer from across the screen
+        let time = (0.15 + min(0.11, far / 7500)) * slow   // a little longer from across the screen
         let flew = fly(card, hiding: true, duration: time)
         if !flew { card.orderOut(nil) }
         DispatchQueue.main.asyncAfter(deadline: .now() + (flew ? time * 0.9 : 0)) { n.state.leaving = false }   // the island springs out
