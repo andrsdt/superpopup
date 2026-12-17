@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Superpopup: answer Claude Code from a popup</title>
+<meta name="description" content="A native macOS popup when Claude Code needs you. Read one line, answer, get back to work.">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,400..800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --apricot: #ffb072;
+    --peach: #ffc79b;
+    --ember: #e2623c;
+    --rust: #7d2d16;
+    --charcoal: #2b2a29;
+    --slate: #393837;
+    --row: #2f2f2e;
+    --coral: #ff9a5c;
+    --mute: #8b8b8a;
+    --font: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { background: linear-gradient(var(--apricot) 50%, var(--ember) 50%); color: var(--charcoal); font: 400 18px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
+  body { margin: 0; background: var(--apricot); }
+  a { color: inherit; }
+  :focus-visible { outline: 3px solid var(--charcoal); outline-offset: 3px; border-radius: 6px; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+
+  header { display: flex; align-items: center; justify-content: space-between; padding: 26px 0; }
+  .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 20px; letter-spacing: -0.01em; text-decoration: none; }
+  .brand img { width: 40px; height: 40px; }
+  .gh { font-weight: 600; font-size: 16px; text-decoration: none; padding: 8px 14px; border-radius: 999px; border: 2px solid var(--charcoal); }
+  .gh:hover { background: var(--charcoal); color: var(--apricot); }
+
+  .hero { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 64px; align-items: center; padding-block: 56px 96px; }
+  .hero > * { min-width: 0; }
+  h1 { font-size: clamp(48px, 7.4vw, 96px); line-height: 0.92; letter-spacing: -0.028em; font-weight: 760; font-variation-settings: "wdth" 84, "opsz" 96; margin: 0 0 28px; }
+  .lede { font-size: 21px; max-width: 30em; margin: 0 0 36px; }
+
+  .install { display: flex; align-items: center; gap: 10px; max-width: 34em; background: var(--charcoal); color: #f4efe9; border-radius: 16px; padding: 10px 10px 10px 20px; }
+  .install code { flex: 1; font: 500 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+  .install code span { color: var(--coral); }
+  .copy { font: 600 15px var(--font); border: 0; border-radius: 10px; padding: 10px 16px; background: var(--coral); color: var(--charcoal); cursor: pointer; }
+  .copy:hover { background: var(--peach); }
+  .after { font-size: 15px; margin: 14px 0 0 4px; opacity: .78; }
+
+  /* The popup, as Superpopup draws it */
+  .stage { position: relative; width: 100%; max-width: 380px; }
+  .popup { width: min(380px, 100%); display: flex; flex-direction: column; gap: 8px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; color: #fff; filter: drop-shadow(0 26px 40px rgba(125, 45, 22, .38)); }
+  .popup > * { border: 1px solid #161615; box-shadow: inset 0 0 0 .5px rgba(255,255,255,.13); }
+  .pill { align-self: flex-start; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px 0 10px; background: var(--slate); border-radius: 14px; font-size: 11px; font-weight: 600; color: #eee; }
+  .pill i { width: 15px; height: 15px; border-radius: 4px; background: #d07a5b url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15'%3E%3Cg stroke='%23fff' stroke-width='1' stroke-linecap='round'%3E%3Cpath d='M7.5 2.2v10.6M2.2 7.5h10.6M3.75 3.75l7.5 7.5M11.25 3.75l-7.5 7.5'/%3E%3C/g%3E%3C/svg%3E"); }
+  .card { background: var(--slate); border-radius: 19px; overflow: hidden; }
+  .card .text { padding: 15px 15px 14px; }
+  .card h3 { margin: 0 0 7px; font-size: 13px; font-weight: 650; }
+  .card p { margin: 0; font-size: 12.5px; line-height: 1.38; }
+  .card .done { padding-bottom: 30px; }
+  .code { margin-top: 9px; background: #4e4d4c; border-radius: 8px; padding: 6px 11px; font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: #cfd6dd; }
+  .code b { color: #f9ae66; font-weight: 400; }
+  .opts { display: grid; gap: 2px; padding: 0 5px 5px; }
+  .opt { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; padding: 5px 7px 5px 8px; border: 0; border-radius: 7px; background: var(--row); color: #cacac9; font: 500 11.5px system-ui, -apple-system, sans-serif; text-align: left; cursor: pointer; }
+  .opt:last-child { border-radius: 7px 7px 14px 14px; }
+  .opt:hover, .opt.on { background: #454443; color: #fff; }
+  .key { flex: none; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 4px; background: #4f4f4f; color: #dededd; font: 600 10px/17px system-ui, -apple-system, sans-serif; text-align: center; }
+  .reply { background: #353433; border-radius: 19px; height: 116px; display: flex; flex-direction: column; box-shadow: none; border-color: transparent; }
+  .reply input { flex: 1; background: none; border: 0; outline: none; color: #fff; font: 12px system-ui, -apple-system, sans-serif; padding: 0 20px; min-height: 0; }
+  .reply input::placeholder { color: #9b9a9a; }
+  .bar { display: flex; align-items: center; gap: 6px; margin: 0 6px 6px; height: 34px; padding: 0 10px 0 13px; background: #2b2a29; border-radius: 6px 6px 14px 14px; font-size: 11.5px; color: var(--mute); }
+  .bar span:first-child { flex: 1; }
+  .bar button { all: unset; display: flex; align-items: center; gap: 5px; cursor: pointer; border-radius: 5px; }
+  .bar button:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+  .bar .send { margin-left: 6px; color: #5a5a59; }
+  .bar .send.ready { color: #dededd; }
+
+  .log { min-height: 26px; margin: 16px 0 0 4px; font-size: 15px; font-weight: 600; }
+  .log:empty::before { content: "Try it: press 1, 2 or 3, or type an answer."; font-weight: 400; opacity: .7; }
+
+  .popup.enter { animation: rise .5s cubic-bezier(.2, .9, .25, 1.15) both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(26px) scale(.97); } }
+  @media (prefers-reduced-motion: reduce) { .popup.enter { animation: none; } }
+
+  .moments { display: grid; grid-template-columns: repeat(3, 1fr); gap: 48px; padding-bottom: 104px; }
+  .moments h2 { font-size: 30px; line-height: 1.05; letter-spacing: -0.018em; font-weight: 700; font-variation-settings: "wdth" 88; margin: 0 0 12px; }
+  .moments p { margin: 0; max-width: 24em; }
+
+  .band { background: var(--ember); color: #fff3ea; }
+  .band .wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 64px; padding-top: 88px; padding-bottom: 88px; }
+  .band h2 { font-size: clamp(36px, 4.6vw, 56px); line-height: .98; letter-spacing: -0.026em; font-weight: 740; font-variation-settings: "wdth" 84; margin: 0; color: #fff; }
+  .band ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 18px; font-size: 18px; }
+  .band li { display: grid; grid-template-columns: 120px 1fr; gap: 16px; align-items: baseline; }
+  kbd { display: inline-block; min-width: 26px; padding: 2px 8px; border-radius: 7px; background: var(--rust); color: #fff; font: 600 15px var(--font); text-align: center; box-shadow: inset 0 -2px 0 rgba(0,0,0,.25); }
+
+  footer { background: var(--ember); color: #ffe2cf; font-size: 15px; }
+  footer .wrap { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; padding-top: 28px; padding-bottom: 36px; border-top: 1px solid rgba(255,255,255,.22); }
+
+  @media (max-width: 900px) {
+    .hero { grid-template-columns: 1fr; gap: 48px; padding-top: 24px; }
+    .stage { justify-self: start; }
+    .moments, .band .wrap { grid-template-columns: 1fr; gap: 36px; }
+  }
+  @media (max-width: 440px) {
+    .wrap { padding-inline: 20px; }
+    .lede { font-size: 19px; }
+    .band li { grid-template-columns: 1fr; gap: 4px; }
+  }
+</style>
+</head>
+<body>
+<header class="wrap">
+  <a class="brand" href="#"><img src="logo.svg" alt="">Superpopup</a>
+  <a class="gh" href="https://github.com/andrsdt/superpopup">GitHub</a>
+</header>
+
+<main>
+  <section class="wrap hero">
+    <div>
+      <h1>Claude Code needs you. Answer from&nbsp;anywhere.</h1>
+      <p class="lede">A small native popup on your Mac for when Claude asks a question, needs a permission or finishes something you were waiting on. Read one line, answer, get back to work.</p>
+      <div class="install">
+        <code id="cmd"><span>claude</span> plugin marketplace add andrsdt/superpopup &amp;&amp;<br><span>claude</span> plugin install superpopup@superpopup</code>
+        <button class="copy" id="copy" type="button">Copy</button>
+      </div>
+      <p class="after">Run it in a terminal, then start a new Claude Code session.</p>
+    </div>
+
+    <div class="stage">
+      <div class="popup enter" id="popup" role="dialog" aria-label="Superpopup demo">
+        <div class="pill"><i></i><span>acme-shop • fix-checkout</span></div>
+        <div class="card" id="card"></div>
+        <div class="reply">
+          <input id="answer" autocomplete="off" aria-label="Your answer">
+          <div class="bar">
+            <span>Claude Code</span>
+            <button type="button" id="dismiss">Dismiss <span class="key">esc</span></button>
+            <button type="button" id="send" class="send">Send <span class="key">↵</span></button>
+          </div>
+        </div>
+      </div>
+      <p class="log" id="log" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <section class="wrap moments" aria-label="When it pops up">
+    <div><h2>Claude asks a question</h2><p>Pick an option, or type your own answer. Several questions come one after another.</p></div>
+    <div><h2>Claude needs a permission</h2><p>Allow it once, always allow it, or say no and tell Claude what to do instead.</p></div>
+    <div><h2>Something is waiting on you</h2><p>One plain sentence when a long job ends. Your reply wakes the session up. Never on every turn.</p></div>
+  </section>
+</main>
+
+<section class="band">
+  <div class="wrap">
+    <h2>Built to stay out of your way.</h2>
+    <ul>
+      <li><span><kbd>1</kbd> <kbd>↵</kbd></span><span>Pick an option, or click it. Type 1,3 to pick several.</span></li>
+      <li><span><kbd>esc</kbd></span><span>Dismiss, and answer in the terminal instead.</span></li>
+      <li><span>Typing</span><span>It waits for a pause in your typing, so a stray key never approves anything.</span></li>
+      <li><span>Busy?</span><span>Five sessions waiting means five popups, one at a time.</span></li>
+      <li><span>Private</span><span>Runs on your Mac. No account, no network calls.</span></li>
+    </ul>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Free and open source, MIT licensed. macOS 14 or later.</span>
+    <span>Inspired by the agent popup in Superwhisper. Not affiliated with it or with Anthropic.</span>
+  </div>
+</footer>
+
+<script>
+const scenes = [
+  { title: "Checkout fix", body: "Found the bug: carts with a coupon are charged twice. How do we fix it?",
+    options: ["Guard it on the server (Recommended)", "Disable the button after one click", "Both"],
+    hint: "Reply with a number (e.g. 1) or type your answer.", done: a => `Answered: ${a}` },
+  { title: "Bash command", body: "Run command?", code: "<b>npm</b> test &amp;&amp; <b>git</b> push",
+    options: ["Yes", "Always allow npm test *", "Bypass permissions for this session", "No"],
+    hint: "Reply with a number (e.g. 1) or type your answer.", done: a => a === "No" ? "Not run" : `Allowed: ${a}` },
+  { body: "Coupons are charged once now and all 214 tests pass. Should I open the pull request?", options: [],
+    hint: "Type what you want changed.", done: a => `You replied: ${a}. Claude carries on.` },
+];
+const $ = id => document.getElementById(id);
+const popup = $("popup"), card = $("card"), input = $("answer"), send = $("send"), log = $("log");
+const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+let i = 0, busy = false;
+
+function render() {
+  const s = scenes[i];
+  card.innerHTML = `<div class="text ${s.options.length ? "" : "done"}">${s.title ? `<h3>${s.title}</h3>` : ""}<p>${s.body}</p>${s.code ? `<div class="code">${s.code}</div>` : ""}</div>`
+    + (s.options.length ? `<div class="opts">${s.options.map((o, k) => `<button class="opt" type="button" data-k="${k}"><span>${o}</span><span class="key">${k + 1}</span></button>`).join("")}</div>` : "");
+  input.value = ""; input.placeholder = s.hint; update();
+  popup.classList.remove("enter"); void popup.offsetWidth; popup.classList.add("enter");
+}
+function picked(text) {
+  const s = scenes[i], n = Number(text.trim());
+  return Number.isInteger(n) && n >= 1 && n <= s.options.length ? s.options[n - 1] : text.trim();
+}
+function update() { send.classList.toggle("ready", input.value.trim() !== ""); }
+function answer(a) {
+  if (busy || !a) return;
+  busy = true;
+  log.textContent = scenes[i].done(a);
+  const k = scenes[i].options.indexOf(a);
+  if (k >= 0) card.querySelectorAll(".opt")[k].classList.add("on");
+  setTimeout(() => { i = (i + 1) % scenes.length; busy = false; render(); }, 900);
+}
+
+card.addEventListener("click", e => { const b = e.target.closest(".opt"); if (b) answer(scenes[i].options[b.dataset.k]); });
+input.addEventListener("input", update);
+send.addEventListener("click", () => answer(picked(input.value)));
+$("dismiss").addEventListener("click", () => { log.textContent = "Dismissed. The question waits in the terminal."; input.value = ""; update(); });
+input.addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); answer(picked(input.value)); }
+  if (e.key === "Escape") $("dismiss").click();
+});
+// Keys anywhere on the page drive the demo, as long as nothing else is being typed into.
+document.addEventListener("keydown", e => {
+  if (e.target === input || e.metaKey || e.ctrlKey || e.altKey) return;
+  const s = scenes[i];
+  if (/^[1-9]$/.test(e.key) && Number(e.key) <= s.options.length) { e.preventDefault(); answer(s.options[e.key - 1]); }
+  else if (e.key.length === 1 && e.target === document.body) { input.focus(); }
+});
+$("copy").addEventListener("click", async () => {
+  await navigator.clipboard.writeText($("cmd").innerText.replace(/\s*\n\s*/g, " "));
+  $("copy").textContent = "Copied"; setTimeout(() => $("copy").textContent = "Copy", 1600);
+});
+render();
+</script>
+</body>
+</html>
