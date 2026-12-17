@@ -62,6 +62,29 @@ final class Popup: ObservableObject {
 let popupScale: CGFloat = 1.2
 extension Double { var s: CGFloat { CGFloat(self) * popupScale } }
 extension Int { var s: CGFloat { CGFloat(self) * popupScale } }
+/// How much of each block's color covers the blurred desktop behind it. 1 is solid; lower is more glass.
+let glassTint = 0.86
+
+/// The desktop behind the window, blurred.
+struct Glass: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = .hudWindow; v.blendingMode = .behindWindow; v.state = .active
+        return v
+    }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
+}
+
+/// Everything around a rounded rectangle, for drawing a shadow outside it only.
+struct Outside: Shape {
+    var radius: CGFloat
+    func path(in rect: CGRect) -> Path {
+        var p = Path(rect.insetBy(dx: -60, dy: -60))
+        p.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius), style: .continuous)
+        return p
+    }
+}
+
 /// Clear margin around the blocks so their shadow is not cut off by the window edge.
 let shadowPad: CGFloat = 26
 
@@ -69,11 +92,13 @@ struct Block: ViewModifier {   // dark rounded slab with a dark rim and a faint 
     var fill: Color, radius: CGFloat, rim = true
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        content.background(fill, in: shape)
+        content.background(fill.opacity(glassTint), in: shape)
+            .background(Glass().clipShape(shape))
             .overlay(shape.inset(by: 1).stroke(.white.opacity(rim ? 0.13 : 0), lineWidth: 0.5))
             .overlay(shape.strokeBorder(Color(0x161615).opacity(rim ? 1 : 0), lineWidth: 0.75))
             .clipShape(shape)
-            .background(shape.fill(fill).shadow(color: .black.opacity(0.32), radius: 10.s))   // soft, centered
+            .background(shape.fill(.black).shadow(color: .black.opacity(0.32), radius: 10.s)   // soft, centered,
+                .mask(Outside(radius: radius).fill(style: FillStyle(eoFill: true))))           // and only outside, so the glass stays clear
     }
 }
 
