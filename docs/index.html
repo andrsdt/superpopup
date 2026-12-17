@@ -81,10 +81,11 @@
   .log { min-height: 26px; margin: 16px 0 0 4px; font-size: 15px; font-weight: 600; }
   .log:empty::before { content: "Try it: press 1, 2 or 3, or type an answer."; font-weight: 400; color: var(--soft); }
 
-  .popup.gone { visibility: hidden; }
+  .popup.gone { animation: sink .45s cubic-bezier(.5, 0, .75, 0) both; pointer-events: none; }
   .popup.enter { animation: rise .5s cubic-bezier(.2, .9, .25, 1.15) both; }
   @keyframes rise { from { opacity: 0; transform: translateY(26px) scale(.97); } }
-  @media (prefers-reduced-motion: reduce) { .popup.enter { animation: none; } }
+  @keyframes sink { to { opacity: 0; transform: translateY(26px) scale(.97); } }
+  @media (prefers-reduced-motion: reduce) { .popup.enter { animation: none; } .popup.gone { animation: none; visibility: hidden; } }
 
   .moments { display: grid; grid-template-columns: repeat(3, 1fr); gap: 48px; padding-bottom: 104px; }
   .moments h2 { font-size: 26px; line-height: 1.1; letter-spacing: -0.025em; font-weight: 650; margin: 0 0 12px; }
@@ -207,7 +208,7 @@ function answer(a) {
   busy = true;
   const typing = document.activeElement === input;
   log.textContent = scenes[i].done(a);
-  popup.classList.add("gone");          // closes at once, like the real one
+  popup.classList.remove("enter"); popup.classList.add("gone");   // starts closing at once
   setTimeout(() => {                    // the next one rises 0.75 s later
     i = (i + 1) % scenes.length; busy = false;
     popup.classList.remove("gone"); render();
