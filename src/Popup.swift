@@ -62,6 +62,8 @@ final class Popup: ObservableObject {
 let popupScale: CGFloat = 1.2
 extension Double { var s: CGFloat { CGFloat(self) * popupScale } }
 extension Int { var s: CGFloat { CGFloat(self) * popupScale } }
+/// Clear margin around the blocks so their shadow is not cut off by the window edge.
+let shadowPad: CGFloat = 26
 
 struct Block: ViewModifier {   // dark rounded slab with a dark rim and a faint inner line
     var fill: Color, radius: CGFloat, rim = true
@@ -71,6 +73,7 @@ struct Block: ViewModifier {   // dark rounded slab with a dark rim and a faint 
             .overlay(shape.inset(by: 1).stroke(.white.opacity(rim ? 0.13 : 0), lineWidth: 0.5))
             .overlay(shape.strokeBorder(Color(0x161615).opacity(rim ? 1 : 0), lineWidth: 0.75))
             .clipShape(shape)
+            .background(shape.fill(fill).shadow(color: .black.opacity(0.32), radius: 10.s))   // soft, centered
     }
 }
 
@@ -199,7 +202,7 @@ struct PopupView: View {
             }
             .frame(height: 104.s).modifier(Block(fill: Color(0x353433), radius: 18.s, rim: false))
         }
-        .frame(width: 359.5.s).fixedSize().environment(\.colorScheme, .dark)
+        .frame(width: 359.5.s).padding(shadowPad).fixedSize().environment(\.colorScheme, .dark)
         .onAppear { focused = true }.onChange(of: popup.index) { focused = true }
     }
 
@@ -304,13 +307,13 @@ private func present(_ popup: Popup) -> Panel {
     let host = NSHostingView(rootView: PopupView(popup: popup, maxContent: screen.visibleFrame.height * 0.45))
     host.sizingOptions = [.intrinsicContentSize]
     panel.contentView = host
-    panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
+    panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false   // the blocks draw their own
     panel.level = .floating; panel.hidesOnDeactivate = false; panel.isMovableByWindowBackground = true
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     panel.title = "Superpopup"
 
     // Anchored at the bottom left: the card grows upward.
-    var origin = NSPoint(x: screen.visibleFrame.midX - 180 * popupScale, y: screen.visibleFrame.minY + 80)
+    var origin = NSPoint(x: screen.visibleFrame.midX - 180 * popupScale - shadowPad, y: screen.visibleFrame.minY + 80 - shadowPad)
     if let s = store.array(forKey: "origin") as? [Double], s.count == 2,
        NSScreen.screens.contains(where: { $0.visibleFrame.insetBy(dx: -1, dy: -1).contains(NSRect(x: s[0], y: s[1], width: 360 * popupScale, height: 250)) }) {
         origin = NSPoint(x: s[0], y: s[1])
@@ -347,7 +350,7 @@ private func present(_ popup: Popup) -> Panel {
 func popupRow(_ panel: NSWindow, _ n: Int) -> NSPoint {
     let base: CGFloat = 104.s + 7.s + 4.5.s + 12.s
     let row: CGFloat = 25.s + 2.s
-    return NSPoint(x: 120, y: base + row * CGFloat(3 - n))
+    return NSPoint(x: shadowPad + 120, y: shadowPad + base + row * CGFloat(3 - n))
 }
 
 /// Test builds only: SUPERPOPUP_KEYS="wait 1;type hello;return" drives the real window from inside.
@@ -371,7 +374,7 @@ enum Script {
             case "drag":   // drag DX DY: press on the header, move, release
                 let d = p[1].split(separator: " ").compactMap { Double($0) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + at) {
-                    let from = d.count > 2 ? popupRow(panel, Int(d[2])) : NSPoint(x: 30, y: panel.frame.height - 12)
+                    let from = d.count > 2 ? popupRow(panel, Int(d[2])) : NSPoint(x: shadowPad + 30, y: panel.frame.height - shadowPad - 12)
                     let screen = panel.convertPoint(toScreen: from), before = panel.frame.origin
                     func send(_ t: NSEvent.EventType, _ k: Double) {
                         let pt = NSPoint(x: screen.x + d[0] * k - panel.frame.origin.x, y: screen.y + d[1] * k - panel.frame.origin.y)
