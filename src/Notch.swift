@@ -15,7 +15,8 @@ private let earWidth: CGFloat = 46                          // minimized: what s
 final class NotchState: ObservableObject {
     @Published var minimized = store.bool(forKey: "notch.minimized")
     @Published var pending = max(1, pendingCount())
-    @Published var leaving = false   // detaching: fold into the notch before the card drops out of it
+    @Published var leaving = false
+    var island = CGSize.zero         // the open island's size, for the morph to and from the card
     var onChange: (Bool) -> Void = { _ in }
     init() {
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.pending = max(1, pendingCount()) }
@@ -153,6 +154,7 @@ struct NotchView: View {
         content
             .frame(width: islandWidth, alignment: .top)
             .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { state.island = $0 }
             .opacity(expanded ? 1 : 0).blur(radius: expanded ? 0 : 10).scaleEffect(expanded ? 1 : 0.86, anchor: .top)
             .allowsHitTesting(expanded)
             .overlay(alignment: .top) { Ears(state: state, notch: notch).opacity(compact ? 1 : 0).blur(radius: compact ? 0 : 6) }
@@ -173,6 +175,9 @@ struct NotchView: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.9), value: state.leaving)
             .animation(.smooth(duration: 0.3), value: popup.index)
             .onChange(of: popup.index) { focused = true }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
+                if ($0.object as? Panel)?.fixed == true { focused = true }   // docked: the card had the field until now
+            }
             .onChange(of: state.minimized) { if !state.minimized { focused = true } }
             .help(compact ? "Claude Code is waiting on you. Click to open." : "")
     }
@@ -286,9 +291,17 @@ struct NotchView: View {
     }
 }
 
-struct NotchWindows { let panel: Panel, bar: NSPanel, state: NotchState }
+struct NotchWindows {
+    let panel: Panel, bar: NSPanel, state: NotchState
+    /// The open island, in screen points: centred at the top of its window.
+    var island: NSRect {
+        let s = state.island, p = panel.frame
+        return NSRect(x: p.midX - s.width / 2, y: p.maxY - s.height, width: s.width, height: s.height)
+    }
+}
 
-func presentNotch(_ popup: Popup, onDetach: @escaping () -> Void) -> NotchWindows {
+/// hidden: laid out and open, but see-through, until the card has morphed into its shape.
+func presentNotch(_ popup: Popup, hidden: Bool = false, onDetach: @escaping () -> Void) -> NotchWindows {
     let notch = NotchGeometry.find(), screen = notch.screen
     popup.closeDelay = 0.4   // long enough for the island to fold back into the notch
     let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -330,6 +343,7 @@ func presentNotch(_ popup: Popup, onDetach: @escaping () -> Void) -> NotchWindow
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if !state.minimized { bar.orderOut(nil) } }
         }
     }
+    if hidden { state.minimized = false; save("notch.minimized", nil); panel.alphaValue = 0 }   // docking opens it
     if state.minimized { bar.orderFrontRegardless() } else { panel.makeKeyAndOrderFront(nil); goLive() }
     return NotchWindows(panel: panel, bar: bar, state: state)
 }
@@ -366,72 +380,147 @@ final class Presenter {
         guard !inNotch, !busy, !popup.closing, let card else { return }
         busy = true; inNotch = true; save("mode", "notch"); popup.live = false
         popup.holdLayout = true
-        reveal(card, open: false, response: 0.32, damping: 0.95)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {   // the sliver it ends as fades into the island
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.14; card.animator().alphaValue = 0 }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in   // early: the island window takes a frame or two to show
-            notch = presentNotch(popup, onDetach: { [unowned self] in toCard() })   // the island opens as the card goes in
-            self.card = nil
-            card.ignoresMouseEvents = true
-            // Late: hiding a window while the island springs open freezes the spring for a few frames, then it snaps.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [self] in
-                card.orderOut(nil)
-                if let n = notch, !n.state.minimized, !n.panel.isKeyWindow { n.panel.makeKeyAndOrderFront(nil) }   // the card may have kept the keyboard
-                busy = false; popup.holdLayout = false
+        card.ignoresMouseEvents = true
+        let go = { [self] in
+            let n = presentNotch(popup, hidden: true, onDetach: { [unowned self] in toCard() })   // measured, not yet seen
+            notch = n; self.card = nil
+            card.level = overMenuBar   // the island's shape reaches into the menu bar
+            popup.shadows = false   // the outline would cut them: they fade first
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [self] in
+                // The card darkens a beat before it moves, so it is never seen cut by its own outline.
+                morph(card, from: outline(card), to: islandShape(n, in: card), ink: (0, 1), response: 0.42, damping: 0.9, delay: 0.06)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {   // the black shape is nearly the island: its content comes in
+                    NSAnimationContext.runAnimationGroup { $0.duration = 0.18; n.panel.animator().alphaValue = 1 }
+                }
+                // Late: hiding a window while the island springs open freezes that spring for a few frames.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [self] in
+                    card.orderOut(nil)
+                    if !n.state.minimized, !n.panel.isKeyWindow { n.panel.makeKeyAndOrderFront(nil) }   // the card may have kept the keyboard
+                    busy = false; popup.holdLayout = false
+                }
             }
         }
+        // A card the user moved goes back under the notch first, so the two shapes share a window.
+        let home = card.pin(NotchGeometry.find().screen)
+        guard card.frame != home else { return go() }
+        card.gliding = true
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; $0.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            card.animator().setFrame(home, display: true) }, completionHandler: { card.gliding = false; go() })
     }
 
     func toCard() {
         guard inNotch, !busy, !popup.closing, let n = notch else { return }
         busy = true; inNotch = false; save("mode", "card"); popup.live = false
         popup.closeDelay = cardCloseDelay
-        popup.holdLayout = true
-        n.state.leaving = true                    // the island folds into the notch
+        popup.holdLayout = true; popup.shadows = false
         let c = present(popup, appear: false, top: NotchGeometry.find().screen, onDock: { [unowned self] in toNotch() })
-        reveal(c, open: false, response: 0, damping: 1)   // start as the sliver, hidden
-        c.orderFrontRegardless()                  // its first, slow render happens now, not mid-animation
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
-            n.panel.orderOut(nil); n.bar.orderOut(nil)   // folded to the notch's own size by now
-            c.makeKeyAndOrderFront(nil)
-            card = c; notch = nil
-            reveal(c, open: true, response: 0.42, damping: 0.86) { [self] in
-                busy = false; popup.holdLayout = false
-                if !popup.closing && !inNotch { popup.live = true }
+        DispatchQueue.main.async { [self] in   // after SwiftUI's second layout pass, so the card has its final size
+            c.fit()
+            let island = islandShape(n, in: c), card = outline(c)
+            morph(c, from: island, to: island, ink: (1, 1), response: 0, damping: 1)   // the island's silhouette, black,
+            c.level = overMenuBar
+            c.orderFrontRegardless()                                                    // right under the island
+            DispatchQueue.main.async { [self] in
+                morph(c, from: island, to: card, ink: (1, 0), response: 0.46, damping: 0.86) { [self] in
+                    unmask(c)
+                    c.level = .floating
+                    popup.shadows = true
+                    busy = false; popup.holdLayout = false
+                    if !popup.closing && !inNotch { popup.live = true }
+                }
+                NSAnimationContext.runAnimationGroup({ $0.duration = 0.14; $0.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    n.panel.animator().alphaValue = 0 }, completionHandler: { n.panel.orderOut(nil); n.bar.orderOut(nil) })
+                c.makeKeyAndOrderFront(nil)
+                self.card = c; notch = nil
             }
         }
     }
 
-    /// Shows the card through its outline growing from a notch-wide sliver at its top centre, or shrinking back into
-    /// one: a spring on a mask, run by Core Animation. The card itself never moves or scales, so its glass keeps
-    /// blurring the whole way (the system turns the blur off on a transformed window). response 0 sets, no animation.
-    private func reveal(_ w: NSWindow, open: Bool, response: Double, damping: Double, done: (() -> Void)? = nil) {
+    // One shape, never two: the island's black silhouette bends into the card's outline (or back) as a spring on a
+    // mask, in Core Animation, while black ink over the card fades out (or in). The card never scales or moves, so
+    // its glass keeps blurring the whole way: macOS drops the blur of a transformed window.
+
+    /// Over the menu bar, under the island: while the card's shape reaches up into the notch.
+    private let overMenuBar = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 1)
+
+    /// The card's blocks, as a rounded outline in its window.
+    private func outline(_ w: Panel) -> CGPath { blob(w.card, top: 12, convex: true, bottom: 14) }
+
+    /// The open island's silhouette (NotchShape), in the card window's points.
+    private func islandShape(_ n: NotchWindows, in w: NSWindow) -> CGPath {
+        blob(n.island.offsetBy(dx: -w.frame.minX, dy: -w.frame.minY), top: 12, convex: false, bottom: 24)
+    }
+
+    /// Both shapes with the same points, in y-up window points, so one interpolates into the other. convex: rounded
+    /// top corners (the card); otherwise the notch's flare, the top corners curving out (the island).
+    private func blob(_ r: CGRect, top t: CGFloat, convex: Bool, bottom b: CGFloat) -> CGPath {
+        let p = CGMutablePath(), i: CGFloat = convex ? 0 : t   // the sides' inset from the top corners
+        p.move(to: CGPoint(x: r.minX + (convex ? t : 0), y: r.maxY))
+        p.addQuadCurve(to: CGPoint(x: r.minX + i, y: r.maxY - t), control: CGPoint(x: r.minX + i, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX + i, y: r.minY + b))
+        p.addQuadCurve(to: CGPoint(x: r.minX + i + b, y: r.minY), control: CGPoint(x: r.minX + i, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX - i - b, y: r.minY))
+        p.addQuadCurve(to: CGPoint(x: r.maxX - i, y: r.minY + b), control: CGPoint(x: r.maxX - i, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX - i, y: r.maxY - t))
+        p.addQuadCurve(to: CGPoint(x: r.maxX - (convex ? t : 0), y: r.maxY), control: CGPoint(x: r.maxX - i, y: r.maxY))
+        p.closeSubpath()
+        return p
+    }
+
+    /// response 0 sets the shape and ink at once.
+    /// delay: the ink starts at once, the shape after it.
+    private func morph(_ w: NSWindow, from a: CGPath, to b: CGPath, ink: (Float, Float), response: Double, damping: Double,
+                       delay: Double = 0, done: (() -> Void)? = nil) {
         guard let v = w.contentView, let layer = v.layer else { return }
-        let b = v.bounds, sliver = NSSize(width: min(NotchGeometry.find().size.width, b.width), height: 4)
-        let top = v.isFlipped ? shadowPad : b.height - shadowPad
-        let small = CGPath(roundedRect: CGRect(x: b.midX - sliver.width / 2, y: v.isFlipped ? top : top - sliver.height,
-                                               width: sliver.width, height: sliver.height), cornerWidth: 2, cornerHeight: 2, transform: nil)
-        let full = CGPath(roundedRect: b, cornerWidth: 18.s, cornerHeight: 18.s, transform: nil)
         let mask = (layer.mask as? CAShapeLayer) ?? CAShapeLayer()
         layer.mask = mask
+        let paint: CAShapeLayer
+        if let view = v.subviews.last as? InkView { paint = view.shape } else {
+            let view = InkView(frame: v.bounds); view.autoresizingMask = [.width, .height]
+            v.addSubview(view); paint = view.shape
+        }
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        CATransaction.setCompletionBlock { if open { layer.mask = nil }; done?() }   // open: nothing left to clip
-        mask.path = open ? full : small
+        CATransaction.setCompletionBlock(done)
+        mask.path = b; paint.path = b; paint.opacity = ink.1
         if response > 0 {
-            let a = CASpringAnimation(keyPath: "path")
             let k = pow(2 * .pi / response, 2)
-            a.mass = 1; a.stiffness = k; a.damping = 2 * damping * k.squareRoot()
-            a.duration = min(a.settlingDuration, response * 1.2)
-            a.fromValue = open ? small : full; a.toValue = open ? full : small
-            a.beginTime = mask.convertTime(CACurrentMediaTime(), from: nil) + 0.02; a.fillMode = .backwards
-            mask.add(a, forKey: "reveal")
+            let spring = CASpringAnimation(keyPath: "path")
+            spring.mass = 1; spring.stiffness = k; spring.damping = 2 * damping * k.squareRoot()
+            spring.duration = min(spring.settlingDuration, response * 1.25)   // the tail after this is under a pixel
+            spring.fromValue = a; spring.toValue = b
+            // No delay: no begin time, so it starts when the frame is committed, not when this ran (a busy main
+            // thread in between would skip its first frames).
+            if delay > 0 { spring.beginTime = mask.convertTime(CACurrentMediaTime(), from: nil) + delay; spring.fillMode = .backwards }
+            mask.add(spring, forKey: "morph"); paint.add(spring, forKey: "morph")
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            // To the card the content shows through while the shape still moves; to the island it darkens at once,
+            // so what moves reads as one shape and not as the card being cut.
+            fade.values = ink.1 < ink.0 ? [ink.0, ink.0, ink.1] : [ink.0, 0.9, ink.1]
+            fade.keyTimes = ink.1 < ink.0 ? [0, 0.18, 0.72] : [0, 0.24, 0.5]
+            fade.timingFunctions = [CAMediaTimingFunction(name: .easeInEaseOut), CAMediaTimingFunction(name: .easeOut)]
+            fade.duration = spring.duration + delay
+            paint.add(fade, forKey: "ink")
         }
         CATransaction.commit()
+    }
+
+    private func unmask(_ w: NSWindow) {
+        w.contentView?.layer?.mask = nil
+        (w.contentView?.subviews.last as? InkView)?.removeFromSuperview()
     }
 
     private func notchRect() -> NSRect {
         let g = NotchGeometry.find(), f = g.screen.frame
         return NSRect(x: f.midX - g.size.width / 2, y: f.maxY - g.size.height, width: g.size.width, height: g.size.height)
     }
+}
+
+/// The black the island is made of, over the card while the two morph.
+private final class InkView: NSView {
+    let shape = CAShapeLayer()
+    override init(frame: NSRect) {
+        super.init(frame: frame); wantsLayer = true
+        shape.fillColor = .black; layer?.addSublayer(shape)
+    }
+    required init?(coder: NSCoder) { fatalError() }
 }
