@@ -170,7 +170,7 @@ struct NotchView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { withAnimation(.spring(response: 0.5, dampingFraction: 0.68)) { open = true } }
             }
             .animation(.spring(response: 0.36, dampingFraction: 0.9), value: popup.closing)
-            .animation(.spring(response: 0.34, dampingFraction: 0.9), value: state.leaving)
+            .animation(.spring(response: state.leaving ? 0.26 : 0.34, dampingFraction: 0.9), value: state.leaving)   // folds faster than it opens: the card waits for it
             .animation(.smooth(duration: 0.3), value: popup.index)
             .onChange(of: popup.index) { focused = true }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
@@ -271,6 +271,7 @@ struct NotchView: View {
         return HStack(alignment: .bottom, spacing: 8) {
             TextField("", text: $popup.text, prompt: Text(placeholder).foregroundColor(.white.opacity(0.38)), axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 12)).lineLimit(1...3).focused($focused)
+                .disabled(state.leaving)   // folded in the notch it is out of play: made ahead, it would take the keyboard from the card
                 .padding(.vertical, 3)
             Button { popup.send() } label: {
                 Image(systemName: "arrow.up").font(.system(size: 10, weight: .bold))
@@ -292,12 +293,16 @@ struct NotchView: View {
 
 struct NotchWindows {
     let panel: Panel, bar: NSPanel, state: NotchState
+    let show: () -> Void   // on screen, with the keyboard
 }
 
-/// folded: it starts inside the notch and stays there until `leaving` is cleared, while the card is on its way in.
+private let notchCloseDelay: TimeInterval = 0.4   // long enough for the island to fold back into the notch
+
+/// folded: made inside the notch and left off screen, for a card that may dock: `show` brings it on, and it opens
+/// once `leaving` is cleared.
 func presentNotch(_ popup: Popup, folded: Bool = false, onDetach: @escaping () -> Void) -> NotchWindows {
     let notch = NotchGeometry.find(), screen = notch.screen
-    popup.closeDelay = 0.4   // long enough for the island to fold back into the notch
+    if !folded { popup.closeDelay = notchCloseDelay }
     let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     panel.popup = popup; panel.fixed = true
     let state = NotchState()
@@ -325,6 +330,7 @@ func presentNotch(_ popup: Popup, folded: Bool = false, onDetach: @escaping () -
     bar.level = panel.level; bar.hidesOnDeactivate = false; bar.collectionBehavior = panel.collectionBehavior
 
     func goLive() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if !popup.closing && !state.minimized { popup.live = true } } }
+    func show() { panel.makeKeyAndOrderFront(nil); goLive() }
     state.onChange = { minimized in
         if minimized {
             popup.live = false
@@ -333,24 +339,26 @@ func presentNotch(_ popup: Popup, folded: Bool = false, onDetach: @escaping () -
                 bar.orderFrontRegardless(); panel.orderOut(nil)        // the bar first, so there is no gap
             }
         } else {
-            panel.makeKeyAndOrderFront(nil); goLive()
+            show()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if !state.minimized { bar.orderOut(nil) } }
         }
     }
-    if folded { state.minimized = false; save("notch.minimized", nil); state.leaving = true }   // docking opens it
-    if state.minimized { bar.orderFrontRegardless() } else { panel.makeKeyAndOrderFront(nil); goLive() }
-    return NotchWindows(panel: panel, bar: bar, state: state)
+    if folded { state.minimized = false; state.leaving = true; host.layoutSubtreeIfNeeded() }   // docking opens it
+    else if state.minimized { bar.orderFrontRegardless() } else { show() }
+    return NotchWindows(panel: panel, bar: bar, state: state, show: show)
 }
 
 // MARK: - Switching between the floating card and the notch
 
 var presenter: Presenter?
 
-/// Owns whichever look the popup has, and turns one into the other: the card shrinks into the notch, where the
-/// island springs out; or the island folds into the notch and the card grows out of it.
+/// Owns both looks of the popup, and turns one into the other: the card shrinks into the notch, where the island
+/// springs out; or the island folds into the notch and the card grows out of it.
 final class Presenter {
     let popup: Popup
     private(set) var inNotch = prefersNotch
+    // Both looks are kept once made, and the one not in use is made ahead, off screen: making a window takes a
+    // tenth of a second, and a click must be answered at once.
     private var card: Panel?
     private var notch: NotchWindows?
     private let cardCloseDelay: TimeInterval
@@ -358,14 +366,26 @@ final class Presenter {
 
     init(_ popup: Popup) { self.popup = popup; cardCloseDelay = popup.closeDelay }
 
-    var current: Panel { notch?.panel ?? card! }
+    var current: Panel { inNotch ? notch!.panel : card! }
 
     func start() {
-        if inNotch { notch = presentNotch(popup, onDetach: { [unowned self] in toCard() }) }
-        else { card = present(popup, onDock: { [unowned self] in toNotch() }) }
+        if inNotch { notch = makeNotch() } else { card = makeCard() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in   // once the first look is in and still
+            guard !busy, !popup.closing else { return }
+            if notch == nil { notch = makeNotch(folded: true) }
+            if card == nil { card = makeCard(shown: false) }
+        }
         #if TESTING
         Script.run({ [unowned self] in current }, popup)
         #endif
+    }
+
+    private func makeNotch(folded: Bool = false) -> NotchWindows {
+        presentNotch(popup, folded: folded, onDetach: { [unowned self] in toCard() })
+    }
+    /// Not shown: for the island to detach into, under the notch.
+    private func makeCard(shown: Bool = true) -> Panel {
+        present(popup, appear: shown, top: shown ? nil : NotchGeometry.find().screen, onDock: { [unowned self] in toNotch() })
     }
 
     // The card is one object the whole way: it shrinks into the notch until the notch hides it, and the island
@@ -375,13 +395,16 @@ final class Presenter {
     func toNotch() {
         guard !inNotch, !busy, !popup.closing, let card else { return }
         busy = true; inNotch = true; save("mode", "notch"); popup.live = false
+        popup.closeDelay = notchCloseDelay
         popup.holdLayout = true
         card.ignoresMouseEvents = true
-        let n = presentNotch(popup, folded: true, onDetach: { [unowned self] in toCard() })   // in the notch, not open yet
-        notch = n; self.card = nil
+        let n = notch ?? makeNotch(folded: true)   // made ahead, unless the click came at once
+        notch = n
+        save("notch.minimized", nil)
+        n.panel.alphaValue = 1; n.show()   // in the notch, not open yet
         card.level = overMenuBar; card.orderFrontRegardless()   // over the menu bar on its way up; the island is above it
         let far = hypot(card.frame.midX - n.panel.frame.midX, card.frame.maxY - n.panel.frame.maxY)
-        let time = (0.34 + min(0.14, far / 6000)) * slow   // a little longer from across the screen
+        let time = (0.3 + min(0.14, far / 6000)) * slow   // a little longer from across the screen
         let flew = fly(card, hiding: true, duration: time)
         if !flew { card.orderOut(nil) }
         DispatchQueue.main.asyncAfter(deadline: .now() + (flew ? time * 0.9 : 0)) { n.state.leaving = false }   // the island springs out
@@ -399,23 +422,37 @@ final class Presenter {
         popup.closeDelay = cardCloseDelay
         popup.holdLayout = true
         n.state.leaving = true   // the island folds into the notch
-        let c = present(popup, appear: false, top: NotchGeometry.find().screen, onDock: { [unowned self] in toNotch() })
-        DispatchQueue.main.async { [self] in   // after SwiftUI's second layout pass, so the card has its final size
-            c.fit()
+        let ready = card != nil   // made ahead, unless the click came at once
+        let c = card ?? makeCard(shown: false)
+        card = c
+        func grow() {
+            c.pin(NotchGeometry.find().screen); c.host?.layoutSubtreeIfNeeded()
+            land(c)   // docked before: whole again, and hanging from the top centre
             c.ignoresMouseEvents = true
             c.level = overMenuBar   // over the menu bar on its way down, from under the island
-            let wait = 0.30 * slow, time = 0.42 * slow   // once the island is in the notch: its fold takes a quarter of a second
+            let wait = 0.22 * slow, time = 0.38 * slow   // once the island is in the notch: its fold takes a fifth of a second
             let flew = fly(c, hiding: false, duration: time, delay: wait)
             c.makeKeyAndOrderFront(nil)
-            self.card = c; notch = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + (flew ? wait + time + 0.1 : 0.45)) { [self] in
-                NSAnimationContext.runAnimationGroup({ $0.duration = 0.15; n.panel.animator().alphaValue = 0 },   // the pill, where there is no notch
-                                                     completionHandler: { n.panel.orderOut(nil); n.bar.orderOut(nil) })
                 c.level = .floating; c.ignoresMouseEvents = false
-                busy = false; popup.holdLayout = false
-                if !popup.closing && !inNotch { popup.live = true }
+                popup.holdLayout = false
+                if !popup.closing { popup.live = true }
+                // The island goes (the pill, where there is no notch). It is kept for the next dock, so no dock until it is gone.
+                NSAnimationContext.runAnimationGroup({ $0.duration = 0.15; n.panel.animator().alphaValue = 0 },
+                                                     completionHandler: { [self] in n.panel.orderOut(nil); n.bar.orderOut(nil); busy = false })
             }
         }
+        // A card just made has its final size only after SwiftUI's second layout pass.
+        if ready { grow() } else { DispatchQueue.main.async(execute: grow) }
+    }
+
+    /// After a flight, or before the next: the blocks have their own glass, and the window the card's size.
+    private func land(_ w: Panel) {
+        guard let container = w.contentView, let host = w.host else { return }
+        container.subviews.filter { $0 is FlightGlass }.forEach { $0.removeFromSuperview() }
+        glassViews(in: host).forEach { $0.isHidden = false }
+        host.layer?.removeAnimation(forKey: "fly")
+        w.fit()
     }
 
     /// The card shrinks into the notch until the notch hides it (hiding), or grows out of it. Its text and tint are
@@ -448,7 +485,7 @@ final class Presenter {
         m.m41 = (slot.midX - at.x) - sx * (card.midX - at.x); m.m42 = (slot.midY - at.y) - sy * (card.midY - at.y)
 
         let pane = FlightGlass(frame: container.bounds, like: glasses[0])
-        let curve = hiding ? CAMediaTimingFunction(controlPoints: 0.5, 0, 0.9, 0.55)     // off slowly, then gone
+        let curve = hiding ? CAMediaTimingFunction(controlPoints: 0.3, 0.25, 0.75, 0.6)   // off at once, faster into the notch
                            : CAMediaTimingFunction(controlPoints: 0.15, 0.85, 0.25, 1)   // out fast, settling
         func run(_ layer: CALayer, _ key: String, _ whole: Any, _ squeezed: Any) {
             let a = CABasicAnimation(keyPath: key)
@@ -468,12 +505,8 @@ final class Presenter {
         run(pane.cut, "path", blocks, small)
         run(text, "transform", NSValue(caTransform3D: CATransform3DIdentity), NSValue(caTransform3D: m))
         CATransaction.commit()
-        if !hiding {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay + duration + 0.05) {
-                // Landed and still: the blocks take their own glass back, in one frame, and the window its size.
-                glasses.forEach { $0.isHidden = false }; pane.removeFromSuperview(); w.fit()
-            }
-        }
+        // Landed and still: the blocks take their own glass back, in one frame, and the window its size.
+        if !hiding { DispatchQueue.main.asyncAfter(deadline: .now() + delay + duration + 0.05) { [self] in land(w) } }
         return true
     }
 
