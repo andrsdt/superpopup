@@ -16,7 +16,6 @@ final class NotchState: ObservableObject {
     @Published var minimized = store.bool(forKey: "notch.minimized")
     @Published var pending = max(1, pendingCount())
     @Published var leaving = false
-    var island = CGSize.zero         // the open island's size, for the morph to and from the card
     var onChange: (Bool) -> Void = { _ in }
     init() {
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.pending = max(1, pendingCount()) }
@@ -154,7 +153,6 @@ struct NotchView: View {
         content
             .frame(width: islandWidth, alignment: .top)
             .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGSize.self, of: { $0.size }) { state.island = $0 }
             .opacity(expanded ? 1 : 0).blur(radius: expanded ? 0 : 10).scaleEffect(expanded ? 1 : 0.86, anchor: .top)
             .allowsHitTesting(expanded)
             .overlay(alignment: .top) { Ears(state: state, notch: notch).opacity(compact ? 1 : 0).blur(radius: compact ? 0 : 6) }
@@ -179,6 +177,7 @@ struct NotchView: View {
                 if ($0.object as? Panel)?.fixed == true { focused = true }   // docked: the card had the field until now
             }
             .onChange(of: state.minimized) { if !state.minimized { focused = true } }
+            .onChange(of: state.leaving) { if !state.leaving { focused = true } }   // docked: it opens with the keyboard
             .help(compact ? "Claude Code is waiting on you. Click to open." : "")
     }
 
@@ -293,15 +292,10 @@ struct NotchView: View {
 
 struct NotchWindows {
     let panel: Panel, bar: NSPanel, state: NotchState
-    /// The open island, in screen points: centred at the top of its window.
-    var island: NSRect {
-        let s = state.island, p = panel.frame
-        return NSRect(x: p.midX - s.width / 2, y: p.maxY - s.height, width: s.width, height: s.height)
-    }
 }
 
-/// hidden: laid out and open, but see-through, until the card has morphed into its shape.
-func presentNotch(_ popup: Popup, hidden: Bool = false, onDetach: @escaping () -> Void) -> NotchWindows {
+/// folded: it starts inside the notch and stays there until `leaving` is cleared, while the card is on its way in.
+func presentNotch(_ popup: Popup, folded: Bool = false, onDetach: @escaping () -> Void) -> NotchWindows {
     let notch = NotchGeometry.find(), screen = notch.screen
     popup.closeDelay = 0.4   // long enough for the island to fold back into the notch
     let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -343,7 +337,7 @@ func presentNotch(_ popup: Popup, hidden: Bool = false, onDetach: @escaping () -
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if !state.minimized { bar.orderOut(nil) } }
         }
     }
-    if hidden { state.minimized = false; save("notch.minimized", nil); panel.alphaValue = 0 }   // docking opens it
+    if folded { state.minimized = false; save("notch.minimized", nil); state.leaving = true }   // docking opens it
     if state.minimized { bar.orderFrontRegardless() } else { panel.makeKeyAndOrderFront(nil); goLive() }
     return NotchWindows(panel: panel, bar: bar, state: state)
 }
@@ -352,8 +346,8 @@ func presentNotch(_ popup: Popup, hidden: Bool = false, onDetach: @escaping () -
 
 var presenter: Presenter?
 
-/// Owns whichever look the popup has, and morphs one into the other: the card darkens and is pulled up into
-/// the notch, where the island springs out; or the island folds in and the card drops out of the notch.
+/// Owns whichever look the popup has, and turns one into the other: the card shrinks into the notch, where the
+/// island springs out; or the island folds into the notch and the card grows out of it.
 final class Presenter {
     let popup: Popup
     private(set) var inNotch = prefersNotch
@@ -374,153 +368,121 @@ final class Presenter {
         #endif
     }
 
-    // One object, never two: the real card (its glass included) folds up under the notch, or unfolds from it.
+    // The card is one object the whole way: it shrinks into the notch until the notch hides it, and the island
+    // then springs out of the notch; or the island folds into the notch and the card grows out of it. Nothing is
+    // ever drawn behind or between the card's blocks, and glass is never seen turning into the island's black.
 
     func toNotch() {
         guard !inNotch, !busy, !popup.closing, let card else { return }
         busy = true; inNotch = true; save("mode", "notch"); popup.live = false
         popup.holdLayout = true
         card.ignoresMouseEvents = true
-        let n = presentNotch(popup, hidden: true, onDetach: { [unowned self] in toCard() })   // laid out, not yet seen
+        let n = presentNotch(popup, folded: true, onDetach: { [unowned self] in toCard() })   // in the notch, not open yet
         notch = n; self.card = nil
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in   // once the island has its size
-            let start = card.card.offsetBy(dx: card.frame.minX, dy: card.frame.minY)
-            let shrink = 0.4 + min(0.2, hypot(start.midX - n.island.midX, start.maxY - n.island.maxY) / 4000)   // longer from afar
-            let wait = 0.2, grow = 0.34, total = lead + wait + shrink + grow
-            let pane = flight(card: start, island: n.island, toIsland: true, wait: wait, shrink: shrink, grow: grow); flight = pane
-            // Under the card, so the card's content dissolves into its glass rather than being covered.
-            card.level = overMenuBar; card.orderFrontRegardless()
-            fade(pane.contentView?.layer, from: 0, to: 1, duration: 0.12, delay: lead)
-            fade(card.contentView?.layer, to: 0, duration: 0.16, delay: lead + 0.08)   // once the glass is under it
-            DispatchQueue.main.asyncAfter(deadline: .now() + total - grow * 0.15) {   // the shape is nearly the island
-                NSAnimationContext.runAnimationGroup { $0.duration = 0.18; n.panel.animator().alphaValue = 1 }
-            }
-            // Late: hiding a window while the island springs open freezes that spring for a few frames.
-            DispatchQueue.main.asyncAfter(deadline: .now() + total + 0.3) { [self] in
-                card.orderOut(nil); flight?.orderOut(nil); flight = nil
-                if !n.state.minimized, !n.panel.isKeyWindow { n.panel.makeKeyAndOrderFront(nil) }
-                busy = false; popup.holdLayout = false
-            }
+        card.level = overMenuBar; card.orderFrontRegardless()   // over the menu bar on its way up; the island is above it
+        let far = hypot(card.frame.midX - n.panel.frame.midX, card.frame.maxY - n.panel.frame.maxY)
+        let time = (0.34 + min(0.14, far / 6000)) * slow   // a little longer from across the screen
+        let flew = fly(card, hiding: true, duration: time)
+        if !flew { card.orderOut(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (flew ? time * 0.9 : 0)) { n.state.leaving = false }   // the island springs out
+        // Late: hiding a window while the island springs open freezes that spring for a few frames.
+        DispatchQueue.main.asyncAfter(deadline: .now() + time + 0.8) { [self] in
+            card.orderOut(nil)
+            if !n.state.minimized, !n.panel.isKeyWindow { n.panel.makeKeyAndOrderFront(nil) }
+            busy = false; popup.holdLayout = false
         }
     }
-
-    private var flight: NSWindow?
-    private let lead = 0.05   // a new window's first frame takes this long to reach the screen
-
-    private func fade(_ layer: CALayer?, from: Float? = nil, to v: Float, duration: Double, delay: Double = 0) {
-        guard let layer else { return }
-        let a = CABasicAnimation(keyPath: "opacity")
-        a.fromValue = from ?? layer.presentation()?.opacity ?? layer.opacity; a.toValue = v; a.duration = duration
-        if delay > 0 { a.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay; a.fillMode = .backwards }
-        a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        layer.opacity = v; layer.add(a, forKey: "fade")
-    }
-
-    /// What is seen moving between the card and the island: a pane in one shape that shrinks until it is hidden
-    /// under the notch, changes there from the card's glass to the island's black (or back) at once, unseen, and
-    /// grows out of the notch into the other. Glass is never seen turning black. Neither window is cut or scaled
-    /// (a scaled window loses its blur); card and pane fade as layers, never as windows, which would lose theirs.
-    private func flight(card start: NSRect, island end: NSRect, toIsland: Bool, wait: Double, shrink: Double, grow: Double) -> NSWindow {
-        let notch = notchRect()
-        let hidden = NSRect(x: notch.midX - (notch.width - 16) / 2, y: notch.maxY - (notch.height - 6), width: notch.width - 16, height: notch.height - 6)
-        let frame = start.union(end).union(notch).insetBy(dx: -2, dy: -2)
-        let w = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        w.isOpaque = false; w.backgroundColor = .clear; w.hasShadow = false; w.ignoresMouseEvents = true
-        w.level = overMenuBar; w.animationBehavior = .none
-        w.appearance = NSAppearance(named: .darkAqua)   // the card's glass is the dark one
-        w.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        let root = NSView(frame: NSRect(origin: .zero, size: frame.size)); root.wantsLayer = true
-        let glass = NSVisualEffectView(frame: root.bounds)
-        glass.material = .hudWindow; glass.blendingMode = .behindWindow; glass.state = .active
-        glass.appearance = NSAppearance(named: .darkAqua)
-        root.addSubview(glass)
-        let paint = InkView(frame: root.bounds); root.addSubview(paint)
-        let tint = paint.shape, mask = CAShapeLayer(); root.layer?.mask = mask
-        w.contentView = root
-        let local = { (r: NSRect) in r.offsetBy(dx: -frame.minX, dy: -frame.minY) }
-        let card = blob(local(start), top: 12, convex: true, bottom: 14), island = blob(local(end), top: 12, convex: false, bottom: 24)
-        // Under the notch the corners change from the card's to the island's: nothing there is seen.
-        let small = blob(local(hidden), top: 6, convex: true, bottom: 8), flared = blob(local(hidden), top: 6, convex: false, bottom: 8)
-        let cardTint = NSColor(red: 0x1f / 255, green: 0x1e / 255, blue: 0x1e / 255, alpha: 1).cgColor, black = NSColor.black.cgColor
-        let total = shrink + grow, f = shrink / total
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        let last = toIsland ? island : card
-        mask.path = last; tint.path = last
-        tint.fillColor = toIsland ? black : cardTint; tint.opacity = toIsland ? 1 : 0.72
-        let path = CAKeyframeAnimation(keyPath: "path")
-        path.values = toIsland ? [card, small, flared, island] : [island, flared, small, card]
-        path.keyTimes = [0, NSNumber(value: f), NSNumber(value: f + 0.001), 1]
-        path.timingFunctions = [CAMediaTimingFunction(controlPoints: 0.45, 0, 0.3, 1),   // in, slowly away
-                                CAMediaTimingFunction(name: .linear),
-                                CAMediaTimingFunction(controlPoints: 0.25, 0.7, 0.25, 1)]  // out of the notch, settling
-        // The swap, at once, while it is all under the notch.
-        let color = CAKeyframeAnimation(keyPath: "fillColor"), dark = CAKeyframeAnimation(keyPath: "opacity")
-        color.values = toIsland ? [cardTint, black] : [black, cardTint]; dark.values = toIsland ? [0.72, 1] : [1, 0.72]
-        for a in [color, dark] { a.calculationMode = .discrete; a.keyTimes = [0, NSNumber(value: f + 0.0005), 1] }
-        // Its clock starts once the new window is on screen: started now, its first frames would pass unseen.
-        let begin = mask.convertTime(CACurrentMediaTime(), from: nil) + lead + wait
-        for a in [path, color, dark] { a.duration = total; a.beginTime = begin; a.fillMode = .backwards }
-        mask.add(path, forKey: "fly"); tint.add(path, forKey: "fly")
-        tint.add(color, forKey: "color"); tint.add(dark, forKey: "dark")
-        CATransaction.commit()
-        w.orderFrontRegardless()
-        return w
-    }
-
 
     func toCard() {
         guard inNotch, !busy, !popup.closing, let n = notch else { return }
         busy = true; inNotch = false; save("mode", "card"); popup.live = false
         popup.closeDelay = cardCloseDelay
-        popup.holdLayout = true; popup.shadows = false
+        popup.holdLayout = true
+        n.state.leaving = true   // the island folds into the notch
         let c = present(popup, appear: false, top: NotchGeometry.find().screen, onDock: { [unowned self] in toNotch() })
         DispatchQueue.main.async { [self] in   // after SwiftUI's second layout pass, so the card has its final size
             c.fit()
-            let end = c.card.offsetBy(dx: c.frame.minX, dy: c.frame.minY)
-            let wait = 0.14, shrink = 0.2, grow = 0.46, total = lead + wait + shrink + grow
-            // The pane takes the island's place, in its black and under it; the island's content fades away over
-            // it, then it goes under the notch and comes out of it as the card's glass. The card's content comes in
-            // over it once it is nearly the card, and the pane goes from under it.
-            let pane = flight(card: end, island: n.island, toIsland: false, wait: wait, shrink: shrink, grow: grow); flight = pane
-            pane.order(.below, relativeTo: n.panel.windowNumber)   // the island fades away over its own shape
-            CATransaction.begin(); CATransaction.setDisableActions(true); c.contentView?.layer?.opacity = 0; CATransaction.commit()
-            c.level = overMenuBar; c.order(.below, relativeTo: n.panel.windowNumber)
-            fade(c.contentView?.layer, from: 0, to: 1, duration: 0.2, delay: total - grow * 0.4)
-            fade(pane.contentView?.layer, from: 1, to: 0, duration: 0.18, delay: total)
-            DispatchQueue.main.asyncAfter(deadline: .now() + lead) {   // once the pane is under it
-                NSAnimationContext.runAnimationGroup({ $0.duration = 0.14; $0.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    n.panel.animator().alphaValue = 0 }, completionHandler: { n.panel.orderOut(nil); n.bar.orderOut(nil) })
-            }
+            c.ignoresMouseEvents = true
+            c.level = overMenuBar   // over the menu bar on its way down, from under the island
+            let wait = 0.30 * slow, time = 0.42 * slow   // once the island is in the notch: its fold takes a quarter of a second
+            let flew = fly(c, hiding: false, duration: time, delay: wait)
             c.makeKeyAndOrderFront(nil)
             self.card = c; notch = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + total + 0.25) { [self] in
-                pane.orderOut(nil); if flight === pane { flight = nil }
-                c.level = .floating
-                popup.shadows = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + (flew ? wait + time + 0.1 : 0.45)) { [self] in
+                NSAnimationContext.runAnimationGroup({ $0.duration = 0.15; n.panel.animator().alphaValue = 0 },   // the pill, where there is no notch
+                                                     completionHandler: { n.panel.orderOut(nil); n.bar.orderOut(nil) })
+                c.level = .floating; c.ignoresMouseEvents = false
                 busy = false; popup.holdLayout = false
                 if !popup.closing && !inNotch { popup.live = true }
             }
         }
     }
 
-    /// Over the menu bar, under the island: while the card's shape reaches up into the notch.
-    private let overMenuBar = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 1)
+    /// The card shrinks into the notch until the notch hides it (hiding), or grows out of it. Its text and tint are
+    /// scaled as a layer. Its glass cannot be: macOS drops the blur of anything scaled. So for the flight one pane of
+    /// the same glass, cut to the blocks' shapes, takes the place of the blocks' own and follows the same course as a
+    /// path. Nothing else is drawn: between and around the blocks the desktop stays clear.
+    /// False if it cannot fly: the card is on another screen than the notch.
+    private func fly(_ w: Panel, hiding: Bool, duration: Double, delay: Double = 0) -> Bool {
+        let notch = notchRect()
+        guard let container = w.contentView, let host = w.host, let text = host.layer,
+              NotchGeometry.find().screen.frame.contains(NSPoint(x: w.frame.midX, y: w.frame.midY)) else { return false }
+        let glasses = glassViews(in: host)
+        guard !glasses.isEmpty else { return false }
+        w.stretch(w.frame.union(notch.insetBy(dx: -4, dy: -4)))   // room to reach the notch
+        container.layoutSubtreeIfNeeded()
+        // Under the notch: where the card ends up, squeezed to fit, or starts from.
+        let slot = NSRect(x: notch.minX + 8, y: notch.minY + 6, width: notch.width - 16, height: notch.height - 6)
+            .offsetBy(dx: -w.frame.minX, dy: -w.frame.minY)
+        let card = host.frame.insetBy(dx: shadowPad, dy: shadowPad)   // the blocks
+        let sx = slot.width / card.width, sy = slot.height / card.height
+        var squeeze = CGAffineTransform(translationX: slot.midX, y: slot.midY).scaledBy(x: sx, y: sy).translatedBy(x: -card.midX, y: -card.midY)
+        let blocks = CGMutablePath()
+        for g in glasses {
+            blocks.addPath(RoundedRectangle(cornerRadius: g.radius, style: .continuous).path(in: g.convert(g.bounds, to: container)).cgPath)
+        }
+        guard let small = blocks.copy(using: &squeeze) else { return false }
+        // The same squeeze for the layer, which scales about its position.
+        let at = text.position
+        var m = CATransform3DMakeScale(sx, sy, 1)
+        m.m41 = (slot.midX - at.x) - sx * (card.midX - at.x); m.m42 = (slot.midY - at.y) - sy * (card.midY - at.y)
 
-    /// Both shapes with the same points, in y-up window points, so one interpolates into the other. convex: rounded
-    /// top corners (the card); otherwise the notch's flare, the top corners curving out (the island).
-    private func blob(_ r: CGRect, top t: CGFloat, convex: Bool, bottom b: CGFloat) -> CGPath {
-        let p = CGMutablePath(), i: CGFloat = convex ? 0 : t   // the sides' inset from the top corners
-        p.move(to: CGPoint(x: r.minX + (convex ? t : 0), y: r.maxY))
-        p.addQuadCurve(to: CGPoint(x: r.minX + i, y: r.maxY - t), control: CGPoint(x: r.minX + i, y: r.maxY))
-        p.addLine(to: CGPoint(x: r.minX + i, y: r.minY + b))
-        p.addQuadCurve(to: CGPoint(x: r.minX + i + b, y: r.minY), control: CGPoint(x: r.minX + i, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX - i - b, y: r.minY))
-        p.addQuadCurve(to: CGPoint(x: r.maxX - i, y: r.minY + b), control: CGPoint(x: r.maxX - i, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX - i, y: r.maxY - t))
-        p.addQuadCurve(to: CGPoint(x: r.maxX - (convex ? t : 0), y: r.maxY), control: CGPoint(x: r.maxX - i, y: r.maxY))
-        p.closeSubpath()
-        return p
+        let pane = FlightGlass(frame: container.bounds, like: glasses[0])
+        let curve = hiding ? CAMediaTimingFunction(controlPoints: 0.5, 0, 0.9, 0.55)     // off slowly, then gone
+                           : CAMediaTimingFunction(controlPoints: 0.15, 0.85, 0.25, 1)   // out fast, settling
+        func run(_ layer: CALayer, _ key: String, _ whole: Any, _ squeezed: Any) {
+            let a = CABasicAnimation(keyPath: key)
+            a.fromValue = hiding ? whole : squeezed; a.toValue = hiding ? squeezed : whole
+            a.duration = duration; a.timingFunction = curve
+            // No delay: no begin time, so it starts with the frame that shows it (a busy main thread in between
+            // would skip its first frames).
+            if delay > 0 { a.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + delay }
+            a.fillMode = .both; a.isRemovedOnCompletion = !hiding   // hidden, it stays so until its window goes
+            layer.add(a, forKey: "fly")
+        }
+        // In one transaction, so one frame: the blocks' glass goes and the pane's is there, in the same shapes.
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        container.addSubview(pane, positioned: .below, relativeTo: host)
+        glasses.forEach { $0.isHidden = true }
+        pane.cut.path = hiding ? small : blocks
+        run(pane.cut, "path", blocks, small)
+        run(text, "transform", NSValue(caTransform3D: CATransform3DIdentity), NSValue(caTransform3D: m))
+        CATransaction.commit()
+        if !hiding {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay + duration + 0.05) {
+                // Landed and still: the blocks take their own glass back, in one frame, and the window its size.
+                glasses.forEach { $0.isHidden = false }; pane.removeFromSuperview(); w.fit()
+            }
+        }
+        return true
     }
+
+    private func glassViews(in v: NSView) -> [GlassView] {
+        v.subviews.flatMap { ($0 as? GlassView).map { [$0] } ?? glassViews(in: $0) }
+    }
+
+    /// Over the menu bar, under the island: the card's level on its way to or from the notch.
+    private let overMenuBar = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 1)
 
     private func notchRect() -> NSRect {
         let g = NotchGeometry.find(), f = g.screen.frame
@@ -528,12 +490,20 @@ final class Presenter {
     }
 }
 
-/// A shape layer in a view: the tint of the pane that flies between card and island.
-private final class InkView: NSView {
-    let shape = CAShapeLayer()
-    override init(frame: NSRect) {
-        super.init(frame: frame); wantsLayer = true
-        shape.fillColor = .black; layer?.addSublayer(shape)
+#if TESTING
+private let slow = Double(env["SUPERPOPUP_SLOW"] ?? "") ?? 1   // the flight in slow motion, to look at it frame by frame
+#else
+private let slow = 1.0
+#endif
+
+/// A pane of the card's glass, cut to a path: the blocks' glass while the card flies to or from the notch.
+private final class FlightGlass: NSView {
+    let cut = CAShapeLayer()
+    init(frame: NSRect, like g: NSVisualEffectView) {
+        super.init(frame: frame); wantsLayer = true; autoresizingMask = [.width, .height]
+        let v = NSVisualEffectView(frame: bounds); v.autoresizingMask = [.width, .height]
+        v.material = g.material; v.blendingMode = g.blendingMode; v.state = g.state; v.appearance = g.effectiveAppearance
+        addSubview(v); layer?.mask = cut
     }
     required init?(coder: NSCoder) { fatalError() }
 }
