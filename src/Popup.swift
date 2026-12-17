@@ -381,7 +381,7 @@ func show(_ popup: Popup) {
     app.run()
 }
 
-func present(_ popup: Popup, appear: Bool = true, onDock: (() -> Void)? = nil) -> Panel {
+func present(_ popup: Popup, appear: Bool = true, top: NSScreen? = nil, onDock: (() -> Void)? = nil) -> Panel {
     let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     panel.popup = popup
     let screen = NSScreen.main ?? NSScreen.screens[0]
@@ -400,9 +400,11 @@ func present(_ popup: Popup, appear: Bool = true, onDock: (() -> Void)? = nil) -
         origin = NSPoint(x: s[0], y: s[1])
     }
     var resizing = false
+    var pinned = top   // detached from the notch: hangs from the top centre and grows down, until dragged
     func fit() {
         let size = host.fittingSize
-        guard size.height > 0, size != panel.frame.size else { return }
+        if let vf = pinned?.visibleFrame { origin = NSPoint(x: vf.midX - size.width / 2, y: vf.maxY + shadowPad - 12 - size.height) }
+        guard size.height > 0, size != panel.frame.size || origin != panel.frame.origin else { return }
         resizing = true
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
         panel.invalidateShadow()
@@ -412,6 +414,7 @@ func present(_ popup: Popup, appear: Bool = true, onDock: (() -> Void)? = nil) -
     Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in fit() }   // follows text and question changes
     NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { _ in
         guard !resizing, panel.frame.origin != origin else { return }
+        pinned = nil
         origin = panel.frame.origin
         save("origin", [origin.x, origin.y])
     }

@@ -383,7 +383,7 @@ final class Presenter {
         busy = true; inNotch = false; save("mode", "card"); popup.live = false
         popup.closeDelay = cardCloseDelay
         n.state.leaving = true   // the island folds back into the notch first
-        let c = present(popup, appear: false, onDock: { [unowned self] in toNotch() })
+        let c = present(popup, appear: false, top: NotchGeometry.find().screen, onDock: { [unowned self] in toNotch() })
         c.alphaValue = 0; c.orderFrontRegardless()   // laid out and drawable, so it can be pictured for the morph
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [self] in
             let start = notchRect()
