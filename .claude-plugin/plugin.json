@@ -1,6 +1,6 @@
 {
   "name": "superpopup",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A native macOS popup when Claude Code needs you. Read one line, answer, get back to work.",
   "author": { "name": "andrsdt", "url": "https://github.com/andrsdt" },
   "homepage": "https://github.com/andrsdt/superpopup",

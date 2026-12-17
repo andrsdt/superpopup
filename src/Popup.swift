@@ -56,7 +56,12 @@ final class Popup: ObservableObject {
     }()
 }
 
-// MARK: Look. Sizes and colors are measured from captures of the original.
+// MARK: Look. Sizes and colors are measured from captures of the original, then scaled by `popupScale`.
+
+/// The original's measurements times this. 1.2 reads better on today's screens.
+let popupScale: CGFloat = 1.2
+extension Double { var s: CGFloat { CGFloat(self) * popupScale } }
+extension Int { var s: CGFloat { CGFloat(self) * popupScale } }
 
 struct Block: ViewModifier {   // dark rounded slab with a dark rim and a faint inner line
     var fill: Color, radius: CGFloat, rim = true
@@ -72,16 +77,16 @@ struct Block: ViewModifier {   // dark rounded slab with a dark rim and a faint 
 struct Keycap: View {
     let label: String
     var body: some View {
-        Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(Color(0xdededd))
-            .padding(.horizontal, 3).frame(minWidth: 15, minHeight: 15)
-            .background(Color(0x4f4f4f), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+        Text(label).font(.system(size: 9.s, weight: .semibold)).foregroundStyle(Color(0xdededd))
+            .padding(.horizontal, 3.s).frame(minWidth: 15.s, minHeight: 15.s)
+            .background(Color(0x4f4f4f), in: RoundedRectangle(cornerRadius: 3.5.s, style: .continuous))
     }
 }
 
 struct Logo: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(Color(0xd07a5b)).frame(width: 14, height: 14)
-            .overlay { ForEach(0..<6) { i in Capsule().fill(.white).frame(width: 0.9, height: 10).rotationEffect(.degrees(Double(i) * 30)) } }
+        RoundedRectangle(cornerRadius: 3.5.s, style: .continuous).fill(Color(0xd07a5b)).frame(width: 14.s, height: 14.s)
+            .overlay { ForEach(0..<6) { i in Capsule().fill(.white).frame(width: 0.9.s, height: 10.s).rotationEffect(.degrees(Double(i) * 30)) } }
     }
 }
 
@@ -92,16 +97,16 @@ struct OptionRow: View {
     @State private var hover = false
     var body: some View {
         let on = popup.toggled.contains(i)
-        let shape = UnevenRoundedRectangle(topLeadingRadius: 6, bottomLeadingRadius: last ? 13 : 6, bottomTrailingRadius: last ? 13 : 6, topTrailingRadius: 6, style: .continuous)
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 6.s, bottomLeadingRadius: last ? 13.s : 6.s, bottomTrailingRadius: last ? 13.s : 6.s, topTrailingRadius: 6.s, style: .continuous)
         Button { popup.click(i) } label: {
-            HStack(spacing: 8) {
-                Text(popup.ask.options[i]).font(.system(size: 10)).tracking(-0.03).foregroundStyle(Color(on ? 0xffffff : 0xcacac9))
+            HStack(spacing: 8.s) {
+                Text(popup.ask.options[i]).font(.system(size: 10.s)).tracking((-0.03).s).foregroundStyle(Color(on ? 0xffffff : 0xcacac9))
                     .lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
-                if on { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color(0xf9ae66)) }
+                if on { Image(systemName: "checkmark").font(.system(size: 9.s, weight: .bold)).foregroundStyle(Color(0xf9ae66)) }
                 Keycap(label: "\(i + 1)")
             }
-            .padding(.leading, 7).padding(.trailing, 6.5).padding(.vertical, 5).frame(minHeight: 25)
+            .padding(.leading, 7.s).padding(.trailing, 6.5.s).padding(.vertical, 5.s).frame(minHeight: 25.s)
             .background(Color(hover || on ? 0x3f3f3e : 0x2f2f2e), in: shape).contentShape(shape)
         }
         .buttonStyle(.plain).onHover { hover = $0 }
@@ -114,14 +119,14 @@ struct CodeBlock: View {
     let code: String
     let isShell: Bool
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text(colored).font(.system(size: 11.25, design: .monospaced)).padding(.top, 1.5).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+        HStack(alignment: .top, spacing: 8.s) {
+            Text(colored).font(.system(size: 11.25.s, design: .monospaced)).padding(.top, 1.5.s).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
             Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(code, forType: .string) }
-                .buttonStyle(.plain).font(.system(size: 9.5, weight: .medium)).foregroundStyle(Color(0xbbbbbb))
-                .padding(.horizontal, 5).frame(height: 17).background(Color(0x494948), in: RoundedRectangle(cornerRadius: 4))
+                .buttonStyle(.plain).font(.system(size: 9.5.s, weight: .medium)).foregroundStyle(Color(0xbbbbbb))
+                .padding(.horizontal, 5.s).frame(height: 17.s).background(Color(0x494948), in: RoundedRectangle(cornerRadius: 4.s))
         }
-        .padding(.leading, 10.5).padding(.trailing, 5).padding(.vertical, 5.5).frame(minHeight: 28)
-        .background(Color(0x4e4d4c), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .padding(.leading, 10.5.s).padding(.trailing, 5.s).padding(.vertical, 5.5.s).frame(minHeight: 28.s)
+        .background(Color(0x4e4d4c), in: RoundedRectangle(cornerRadius: 7.s, style: .continuous))
     }
     // ponytail: colors the first word of each shell segment, no real highlighter
     private var colored: AttributedString {
@@ -143,58 +148,58 @@ struct PopupView: View {
 
     var body: some View {
         let ask = popup.ask
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 7.s) {
+            HStack(spacing: 8.s) {
                 Logo()
-                Text(popup.header).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(Color(0xeeeeee)).lineLimit(1)
+                Text(popup.header).font(.system(size: 9.5.s, weight: .semibold)).foregroundStyle(Color(0xeeeeee)).lineLimit(1)
             }
-            .padding(.leading, 10).padding(.trailing, 9.5).frame(height: 28.5).modifier(Block(fill: Color(0x393837), radius: 13))
+            .padding(.leading, 10.s).padding(.trailing, 9.5.s).frame(height: 28.5.s).modifier(Block(fill: Color(0x393837), radius: 13.s))
 
-            VStack(spacing: 0) {
+            VStack(spacing: 0.s) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 7) {
-                        if !ask.title.isEmpty { Text(ask.title).font(.system(size: 11.5, weight: .semibold)) }
-                        if !ask.body.isEmpty { Text(ask.body).font(.system(size: 11.5)).tracking(-0.05).lineSpacing(0.5).textSelection(.enabled) }
-                        if !ask.code.isEmpty { CodeBlock(code: ask.code, isShell: ask.title == "Bash command").padding(.trailing, 14) }
+                    VStack(alignment: .leading, spacing: 7.s) {
+                        if !ask.title.isEmpty { Text(ask.title).font(.system(size: 11.5.s, weight: .semibold)) }
+                        if !ask.body.isEmpty { Text(ask.body).font(.system(size: 11.5.s)).tracking((-0.05).s).lineSpacing((0.5).s).textSelection(.enabled) }
+                        if !ask.code.isEmpty { CodeBlock(code: ask.code, isShell: ask.title == "Bash command").padding(.trailing, 14.s) }
                     }
                     .foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 13.5).padding(.top, 14).padding(.bottom, ask.options.isEmpty ? 28.5 : ask.code.isEmpty ? 14 : 12)
+                    .padding(.horizontal, 13.5.s).padding(.top, 14.s).padding(.bottom, (ask.options.isEmpty ? 28.5 : ask.code.isEmpty ? 14 : 12).s)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
                 .frame(height: min(contentHeight, maxContent)).scrollDisabled(contentHeight <= maxContent)
                 .scrollIndicators(contentHeight <= maxContent ? .never : .automatic)
                 if !ask.options.isEmpty {
-                    VStack(spacing: 2) {
+                    VStack(spacing: 2.s) {
                         ForEach(ask.options.indices, id: \.self) { OptionRow(popup: popup, i: $0, last: $0 == ask.options.count - 1) }
                     }
-                    .padding(.horizontal, 5).padding(.bottom, 4.5)
+                    .padding(.horizontal, 5.s).padding(.bottom, 4.5.s)
                 }
             }
-            .modifier(Block(fill: Color(0x393837), radius: 18))
+            .modifier(Block(fill: Color(0x393837), radius: 18.s))
 
-            VStack(spacing: 0) {
+            VStack(spacing: 0.s) {
                 TextField("", text: $popup.text, prompt: Text(placeholder).foregroundColor(Color(0x9b9a9a)), axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 10.5)).foregroundStyle(.white).lineLimit(1...3)
+                    .textFieldStyle(.plain).font(.system(size: 10.5.s)).foregroundStyle(.white).lineLimit(1...3)
                     .focused($focused).disabled(!ask.canReply)
-                    .padding(.horizontal, 18.5).padding(.top, 15).frame(maxHeight: .infinity, alignment: .top)
-                HStack(spacing: 5) {
+                    .padding(.horizontal, 18.5.s).padding(.top, 15.s).frame(maxHeight: .infinity, alignment: .top)
+                HStack(spacing: 5.s) {
                     Text("Claude Code").foregroundStyle(Color(0x8b8b8a))
                     Spacer()
-                    Button { popup.dismiss() } label: { HStack(spacing: 5) { Text("Dismiss").foregroundStyle(Color(0x8b8b8a)); Text("esc").font(.system(size: 8, weight: .semibold)).foregroundStyle(Color(0xdededd))
-                        .padding(.leading, 2.5).frame(width: 25, height: 15, alignment: .leading)
-                        .background(Color(0x4f4f4f), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous)) } }
-                    Button { popup.send() } label: { HStack(spacing: 5) { Text("Send").foregroundStyle(Color(popup.pending == nil ? 0x5a5a59 : 0xdededd)); Image(systemName: "return").font(.system(size: 7.5, weight: .semibold))
-                        .foregroundStyle(Color(popup.pending == nil ? 0x7a7a79 : 0xdededd)).frame(width: 15, height: 15)
-                        .background(Color(popup.pending == nil ? 0x383837 : 0x4f4f4f), in: RoundedRectangle(cornerRadius: 3.5, style: .continuous)) } }
-                        .padding(.leading, 5)
+                    Button { popup.dismiss() } label: { HStack(spacing: 5.s) { Text("Dismiss").foregroundStyle(Color(0x8b8b8a)); Text("esc").font(.system(size: 8.s, weight: .semibold)).foregroundStyle(Color(0xdededd))
+                        .padding(.leading, 2.5.s).frame(width: 25.s, height: 15.s, alignment: .leading)
+                        .background(Color(0x4f4f4f), in: RoundedRectangle(cornerRadius: 3.5.s, style: .continuous)) } }
+                    Button { popup.send() } label: { HStack(spacing: 5.s) { Text("Send").foregroundStyle(Color(popup.pending == nil ? 0x5a5a59 : 0xdededd)); Image(systemName: "return").font(.system(size: 7.5.s, weight: .semibold))
+                        .foregroundStyle(Color(popup.pending == nil ? 0x7a7a79 : 0xdededd)).frame(width: 15.s, height: 15.s)
+                        .background(Color(popup.pending == nil ? 0x383837 : 0x4f4f4f), in: RoundedRectangle(cornerRadius: 3.5.s, style: .continuous)) } }
+                        .padding(.leading, 5.s)
                 }
-                .buttonStyle(.plain).font(.system(size: 10.5)).padding(.leading, 12).padding(.trailing, 10).frame(height: 30)
-                .background(Color(0x2b2a29), in: UnevenRoundedRectangle(topLeadingRadius: 5, bottomLeadingRadius: 13, bottomTrailingRadius: 13, topTrailingRadius: 5, style: .continuous))
-                .padding(.horizontal, 6).padding(.bottom, 5)
+                .buttonStyle(.plain).font(.system(size: 10.5.s)).padding(.leading, 12.s).padding(.trailing, 10.s).frame(height: 30.s)
+                .background(Color(0x2b2a29), in: UnevenRoundedRectangle(topLeadingRadius: 5.s, bottomLeadingRadius: 13.s, bottomTrailingRadius: 13.s, topTrailingRadius: 5.s, style: .continuous))
+                .padding(.horizontal, 6.s).padding(.bottom, 5.s)
             }
-            .frame(height: 104).modifier(Block(fill: Color(0x353433), radius: 18, rim: false))
+            .frame(height: 104.s).modifier(Block(fill: Color(0x353433), radius: 18.s, rim: false))
         }
-        .frame(width: 359.5).fixedSize().environment(\.colorScheme, .dark)
+        .frame(width: 359.5.s).fixedSize().environment(\.colorScheme, .dark)
         .onAppear { focused = true }.onChange(of: popup.index) { focused = true }
     }
 
@@ -210,7 +215,31 @@ struct PopupView: View {
 final class Panel: NSPanel {
     var popup: Popup!
     override var canBecomeKey: Bool { true }
+    private var press: NSPoint?, pressOrigin = NSPoint.zero, moving = false
+
     override func sendEvent(_ e: NSEvent) {
+        // Drag from anywhere but the reply field to move the popup. Once it moves, the press never
+        // becomes a click: dragging off an option must not pick it.
+        let at = convertPoint(toScreen: e.locationInWindow)
+        switch e.type {
+        case .leftMouseDown:
+            let hit = contentView?.hitTest(contentView?.convert(e.locationInWindow, from: nil) ?? .zero)
+            press = hit is NSText || hit is NSTextField ? nil : at
+            pressOrigin = frame.origin; moving = false
+        case .leftMouseDragged:
+            if let p = press {
+                if !moving && hypot(at.x - p.x, at.y - p.y) > 3 { moving = true }
+                if moving { return setFrameOrigin(NSPoint(x: pressOrigin.x + at.x - p.x, y: pressOrigin.y + at.y - p.y)) }
+            }
+        case .leftMouseUp:
+            press = nil
+            if moving {
+                moving = false
+                // Let the button see its press end far outside itself, which cancels it.
+                return super.sendEvent(NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: -10_000, y: -10_000), modifierFlags: [], timestamp: e.timestamp, windowNumber: windowNumber, context: nil, eventNumber: e.eventNumber, clickCount: 1, pressure: 0)!)
+            }
+        default: break
+        }
         if e.type == .keyDown {
             let composing = (firstResponder as? NSTextView)?.hasMarkedText() ?? false
             if !popup.live { return }
@@ -281,9 +310,9 @@ private func present(_ popup: Popup) -> Panel {
     panel.title = "Superpopup"
 
     // Anchored at the bottom left: the card grows upward.
-    var origin = NSPoint(x: screen.visibleFrame.midX - 180, y: screen.visibleFrame.minY + 80)
+    var origin = NSPoint(x: screen.visibleFrame.midX - 180 * popupScale, y: screen.visibleFrame.minY + 80)
     if let s = store.array(forKey: "origin") as? [Double], s.count == 2,
-       NSScreen.screens.contains(where: { $0.visibleFrame.insetBy(dx: -1, dy: -1).contains(NSRect(x: s[0], y: s[1], width: 360, height: 250)) }) {
+       NSScreen.screens.contains(where: { $0.visibleFrame.insetBy(dx: -1, dy: -1).contains(NSRect(x: s[0], y: s[1], width: 360 * popupScale, height: 250)) }) {
         origin = NSPoint(x: s[0], y: s[1])
     }
     var resizing = false
@@ -314,6 +343,13 @@ private func present(_ popup: Popup) -> Panel {
 }
 
 #if TESTING
+/// Window point in the middle of option row N (1-based), from the bottom: reply box, gap, rows.
+func popupRow(_ panel: NSWindow, _ n: Int) -> NSPoint {
+    let base: CGFloat = 104.s + 7.s + 4.5.s + 12.s
+    let row: CGFloat = 25.s + 2.s
+    return NSPoint(x: 120, y: base + row * CGFloat(3 - n))
+}
+
 /// Test builds only: SUPERPOPUP_KEYS="wait 1;type hello;return" drives the real window from inside.
 enum Script {
     static func run(_ panel: Panel, _ popup: Popup) {
@@ -332,6 +368,21 @@ enum Script {
             case "type": for c in p[1] { key(String(c), 0); at += 0.06 }
             case "return": key("\r", 36); at += 0.3
             case "esc": key("\u{1b}", 53); at += 0.3
+            case "drag":   // drag DX DY: press on the header, move, release
+                let d = p[1].split(separator: " ").compactMap { Double($0) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + at) {
+                    let from = d.count > 2 ? popupRow(panel, Int(d[2])) : NSPoint(x: 30, y: panel.frame.height - 12)
+                    let screen = panel.convertPoint(toScreen: from), before = panel.frame.origin
+                    func send(_ t: NSEvent.EventType, _ k: Double) {
+                        let pt = NSPoint(x: screen.x + d[0] * k - panel.frame.origin.x, y: screen.y + d[1] * k - panel.frame.origin.y)
+                        NSApp.sendEvent(NSEvent.mouseEvent(with: t, location: pt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+                    }
+                    send(.leftMouseDown, 0)
+                    for k in 1...10 { send(.leftMouseDragged, Double(k) / 10) }
+                    send(.leftMouseUp, 1)
+                    FileHandle.standardError.write(Data("moved=\(panel.frame.origin.x - before.x),\(panel.frame.origin.y - before.y)\n".utf8))
+                }
+                at += 0.5
             case "click": let i = Int(p[1])! - 1; DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.click(i) }; at += 0.3
             default: break
             }
