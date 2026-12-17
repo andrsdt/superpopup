@@ -46,7 +46,6 @@ It waits for a pause in your typing before it opens, so a stray key never approv
 - **Mute a folder:** `/superpopup off`. Everywhere: `SUPERPOPUP=0`.
 - **From your own scripts:** `bin/superpopup notify "Backup finished"`.
 - **Private:** runs on your Mac and makes no network calls.
-- **macOS blocks it?** It isn't notarized. Allow it in System Settings → Privacy & Security.
 - **Build it yourself:** `./build.sh` (needs Xcode).
 - **Uninstall:** `claude plugin uninstall superpopup@superpopup`
 
