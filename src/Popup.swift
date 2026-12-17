@@ -62,9 +62,6 @@ final class Popup: ObservableObject {
 let popupScale: CGFloat = 1.2
 extension Double { var s: CGFloat { CGFloat(self) * popupScale } }
 extension Int { var s: CGFloat { CGFloat(self) * popupScale } }
-/// How much of each block's color covers the blurred desktop behind it. 1 is solid; lower is more glass.
-let glassTint = 0.86
-
 /// The desktop behind the window, blurred.
 struct Glass: NSViewRepresentable {
     func makeNSView(context: Context) -> NSVisualEffectView {
@@ -88,11 +85,13 @@ struct Outside: Shape {
 /// Clear margin around the blocks so their shadow is not cut off by the window edge.
 let shadowPad: CGFloat = 26
 
-struct Block: ViewModifier {   // dark rounded slab with a dark rim and a faint inner line
-    var fill: Color, radius: CGFloat, rim = true
+/// Dark rounded slab with a dark rim and a faint inner line. `tint` of `fill` over the blurred desktop:
+/// fitted to the original's colors over a white and a dark background (68 and 34 for the card).
+struct Block: ViewModifier {
+    var fill: Color, radius: CGFloat, rim = true, tint = 0.72
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        content.background(fill.opacity(glassTint), in: shape)
+        content.background(fill.opacity(tint), in: shape)
             .background(Glass().clipShape(shape))
             .overlay(shape.inset(by: 1).stroke(.white.opacity(rim ? 0.13 : 0), lineWidth: 0.5))
             .overlay(shape.strokeBorder(Color(0x161615).opacity(rim ? 1 : 0), lineWidth: 0.75))
@@ -181,7 +180,7 @@ struct PopupView: View {
                 Logo()
                 Text(popup.header).font(.system(size: 9.5.s, weight: .semibold)).foregroundStyle(Color(0xeeeeee)).lineLimit(1)
             }
-            .padding(.leading, 10.s).padding(.trailing, 9.5.s).frame(height: 28.5.s).modifier(Block(fill: Color(0x393837), radius: 13.s))
+            .padding(.leading, 10.s).padding(.trailing, 9.5.s).frame(height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 13.s))
 
             VStack(spacing: 0.s) {
                 ScrollView {
@@ -203,7 +202,7 @@ struct PopupView: View {
                     .padding(.horizontal, 5.s).padding(.bottom, 4.5.s)
                 }
             }
-            .modifier(Block(fill: Color(0x393837), radius: 18.s))
+            .modifier(Block(fill: Color(0x1f1e1e), radius: 18.s))
 
             VStack(spacing: 0.s) {
                 TextField("", text: $popup.text, prompt: Text(placeholder).foregroundColor(Color(0x9b9a9a)), axis: .vertical)
@@ -222,10 +221,10 @@ struct PopupView: View {
                         .padding(.leading, 5.s)
                 }
                 .buttonStyle(.plain).font(.system(size: 10.5.s)).padding(.leading, 12.s).padding(.trailing, 10.s).frame(height: 30.s)
-                .background(Color(0x2b2a29), in: UnevenRoundedRectangle(topLeadingRadius: 5.s, bottomLeadingRadius: 13.s, bottomTrailingRadius: 13.s, topTrailingRadius: 5.s, style: .continuous))
+                .background(.black.opacity(0.2), in: UnevenRoundedRectangle(topLeadingRadius: 5.s, bottomLeadingRadius: 13.s, bottomTrailingRadius: 13.s, topTrailingRadius: 5.s, style: .continuous))
                 .padding(.horizontal, 6.s).padding(.bottom, 5.s)
             }
-            .frame(height: 104.s).modifier(Block(fill: Color(0x353433), radius: 18.s, rim: false))
+            .frame(height: 104.s).modifier(Block(fill: Color(0x191818), radius: 18.s, rim: false, tint: 0.74))
         }
         .frame(width: 359.5.s).padding(shadowPad).fixedSize().environment(\.colorScheme, .dark)
         .onAppear { focused = true }.onChange(of: popup.index) { focused = true }
