@@ -289,6 +289,23 @@ final class Panel: NSPanel {
     }
 }
 
+let tempDir: String = {
+    var dir = [CChar](repeating: 0, count: Int(PATH_MAX))
+    confstr(_CS_DARWIN_USER_TEMP_DIR, &dir, dir.count)
+    return String(cString: dir)
+}()
+var waitingFile: String?
+
+/// Popups on screen or queued behind the one showing, across all sessions. Files of dead processes are swept.
+func pendingCount() -> Int {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: tempDir)) ?? []
+    return names.filter { name in
+        guard name.hasPrefix("superpopup.waiting."), let pid = pid_t(name.dropFirst(19)) else { return false }
+        if kill(pid, 0) == 0 { return true }
+        unlink(tempDir + name); return false
+    }.count
+}
+
 func show(_ popup: Popup) {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
@@ -322,9 +339,10 @@ func show(_ popup: Popup) {
     }
 
     // Queue: one popup on screen at a time. The system drops the lock if a process dies.
-    var dir = [CChar](repeating: 0, count: Int(PATH_MAX))
-    confstr(_CS_DARWIN_USER_TEMP_DIR, &dir, dir.count)
-    let lock = open(String(cString: dir) + "superpopup.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    let lock = open(tempDir + "superpopup.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    waitingFile = tempDir + "superpopup.waiting.\(getpid())"
+    FileManager.default.createFile(atPath: waitingFile!, contents: nil)
+    atexit { if let f = waitingFile { unlink(f) } }
     var panel: Panel?
     Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { timer in
         // Never open under someone's fingers: wait for a pause in typing.
@@ -389,6 +407,8 @@ func popupRow(_ panel: NSWindow, _ n: Int) -> NSPoint {
     return NSPoint(x: shadowPad + 120, y: shadowPad + base + row * CGFloat(3 - n))
 }
 
+var testNotch: NotchState?
+
 /// Test builds only: SUPERPOPUP_KEYS="wait 1;type hello;return" drives the real window from inside.
 enum Script {
     static func run(_ panel: Panel, _ popup: Popup) {
@@ -422,6 +442,15 @@ enum Script {
                     FileHandle.standardError.write(Data("moved=\(panel.frame.origin.x - before.x),\(panel.frame.origin.y - before.y)\n".utf8))
                 }
                 at += 0.5
+            case "minimize", "expand":
+                let m = p[0] == "minimize"
+                DispatchQueue.main.asyncAfter(deadline: .now() + at) {
+                    testNotch?.set(minimized: m)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        FileHandle.standardError.write(Data("\(p[0]) key=\(panel.isKeyWindow) frame=\(Int(panel.frame.width))x\(Int(panel.frame.height)) pending=\(testNotch?.pending ?? -1)\n".utf8))
+                    }
+                }
+                at += 0.9
             case "click": let i = Int(p[1])! - 1; DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.click(i) }; at += 0.3
             default: break
             }
