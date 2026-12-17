@@ -23,6 +23,7 @@ final class Popup: ObservableObject {
     @Published var toggled: Set<Int> = []
     @Published var live = false          // clicks and keys count only after a short grace period
     @Published var closing = false       // answered or dismissed: the window plays its way out
+    @Published var shadows = true        // the blocks' soft shadows; off while the card morphs (a mask would cut them)
     var holdLayout = false               // folding or unfolding: measuring the layout every tick stutters the spring
     var closeDelay: TimeInterval = 0
     private var replies: [Reply] = []
@@ -103,8 +104,14 @@ let shadowPad: CGFloat = 26
 
 /// Dark rounded slab with a dark rim and a faint inner line. `tint` of `fill` over the blurred desktop:
 /// fitted to the original's colors over a white and a dark background (68 and 34 for the card).
+private struct BlockShadows: EnvironmentKey { static let defaultValue = true }
+extension EnvironmentValues {
+    var blockShadows: Bool { get { self[BlockShadows.self] } set { self[BlockShadows.self] = newValue } }
+}
+
 struct Block: ViewModifier {
     var fill: Color, radius: CGFloat, rim = true, tint = 0.72
+    @Environment(\.blockShadows) private var shadows
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content.background(fill.opacity(tint), in: shape)
@@ -113,7 +120,8 @@ struct Block: ViewModifier {
             .overlay(shape.strokeBorder(Color(0x161615).opacity(rim ? 1 : 0), lineWidth: 0.75))
             .clipShape(shape)
             .background(shape.fill(.black).shadow(color: .black.opacity(0.32), radius: 10.s)   // soft, centered,
-                .mask(Outside(radius: radius).fill(style: FillStyle(eoFill: true))))           // and only outside, so the glass stays clear
+                .mask(Outside(radius: radius).fill(style: FillStyle(eoFill: true)))            // and only outside, so the glass stays clear
+                .opacity(shadows ? 1 : 0).animation(.easeOut(duration: 0.22), value: shadows))
     }
 }
 
@@ -266,8 +274,12 @@ struct PopupView: View {
             .frame(height: 104.s).modifier(Block(fill: Color(0x191818), radius: 18.s, rim: false, tint: 0.74))
         }
         .frame(width: 359.5.s)
-        .padding(shadowPad).fixedSize().environment(\.colorScheme, .dark)
+        .padding(shadowPad).fixedSize().environment(\.colorScheme, .dark).environment(\.blockShadows, popup.shadows)
         .onAppear { focused = true }.onChange(of: popup.index) { focused = true }
+        // On appear the window is not key yet, and the focus does not always stick: ask again once it is.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
+            if ($0.object as? Panel)?.fixed == false { focused = true }   // the card's window, not the island's
+        }
     }
 
     private var placeholder: String {
@@ -282,8 +294,13 @@ struct PopupView: View {
 final class Panel: NSPanel {
     var popup: Popup!
     var fixed = false   // the notch window: never dragged, and allowed over the menu bar
+    var overMenuBar = false   // the card: its clear top band reaches the top of the screen (see present)
+    var gliding = false
+    var fit: () -> Void = {}
+    var pin: (NSScreen) -> NSRect = { _ in .zero }   // hang from the top centre of this screen; returns the frame there
+    var card: NSRect { (contentView?.subviews.first?.frame ?? .zero).insetBy(dx: shadowPad, dy: shadowPad) }   // the blocks, in window points
     override var canBecomeKey: Bool { true }
-    override func constrainFrameRect(_ r: NSRect, to s: NSScreen?) -> NSRect { fixed ? r : super.constrainFrameRect(r, to: s) }
+    override func constrainFrameRect(_ r: NSRect, to s: NSScreen?) -> NSRect { fixed || overMenuBar ? r : super.constrainFrameRect(r, to: s) }
     private var press: NSPoint?, pressOrigin = NSPoint.zero, moving = false
 
     override func sendEvent(_ e: NSEvent) {
@@ -389,10 +406,13 @@ func present(_ popup: Popup, appear: Bool = true, top: NSScreen? = nil, onDock: 
     let screen = NSScreen.main ?? NSScreen.screens[0]
     let host = NSHostingView(rootView: PopupView(popup: popup, onDock: onDock, maxContent: screen.visibleFrame.height * 0.45))
     host.sizingOptions = [.intrinsicContentSize]
-    // A plain layer above the card, so the notch reveal can mask it in Core Animation (see reveal()).
+    // A plain layer above the card, so the notch morph can mask it in Core Animation (see Presenter.morph).
     let container = NSView(); container.wantsLayer = true
-    host.autoresizingMask = [.width, .height]; container.addSubview(host)
-    panel.contentView = container
+    container.addSubview(host)
+    panel.contentView = container; panel.overMenuBar = true
+    // A clear band above the card, up to the top of the screen when it hangs from the top centre: room for the
+    // island's shape when the two morph into each other, without resizing the window then.
+    let band: CGFloat = { let s = NotchGeometry.find().screen; return max(0, s.frame.maxY - s.visibleFrame.maxY - shadowPad + 12) }()
     panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false   // the blocks draw their own
     panel.level = .floating; panel.hidesOnDeactivate = false; panel.isMovableByWindowBackground = true
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -406,19 +426,26 @@ func present(_ popup: Popup, appear: Bool = true, top: NSScreen? = nil, onDock: 
     }
     var resizing = false
     var pinned = top   // detached from the notch: hangs from the top centre and grows down, until dragged
-    func fit() {
+    func target() -> NSRect {
         let size = host.fittingSize
         if let vf = pinned?.visibleFrame { origin = NSPoint(x: vf.midX - size.width / 2, y: vf.maxY + shadowPad - 12 - size.height) }
-        guard size.height > 0, size != panel.frame.size || origin != panel.frame.origin else { return }
+        return NSRect(x: origin.x, y: origin.y, width: size.width, height: size.height + band)
+    }
+    func fit() {
+        let f = target()
+        guard f.height > band, f != panel.frame else { return }
         resizing = true
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        host.frame = NSRect(x: 0, y: 0, width: f.width, height: f.height - band)
+        panel.setFrame(f, display: true)
         panel.invalidateShadow()
         resizing = false
     }
+    panel.fit = fit
+    panel.pin = { s in pinned = s; return target() }
     host.postsFrameChangedNotifications = true
     Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in if !popup.holdLayout && panel.isVisible { fit() } }   // follows text and question changes; not once docked
     NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { _ in
-        guard !resizing, panel.frame.origin != origin else { return }
+        guard !resizing, !panel.gliding, panel.frame.origin != origin else { return }
         pinned = nil
         origin = panel.frame.origin
         save("origin", [origin.x, origin.y])
@@ -450,7 +477,7 @@ enum Script {
         var at = 0.8
         func key(_ chars: String, _ code: UInt16) {
             DispatchQueue.main.asyncAfter(deadline: .now() + at) {
-                FileHandle.standardError.write(Data("key=\(panel.isKeyWindow) \(chars.debugDescription)\n".utf8))
+                FileHandle.standardError.write(Data("key=\(panel.isKeyWindow) live=\(popup.live) fr=\(panel.firstResponder.map { "\(type(of: $0))" } ?? "nil") \(chars.debugDescription)\n".utf8))
                 NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!)
             }
         }
