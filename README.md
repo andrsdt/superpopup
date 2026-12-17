@@ -11,7 +11,7 @@
 [![Dependencies: 0](https://img.shields.io/badge/dependencies-0-3fb950)](src)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-<img src="assets/demo.gif" width="800" alt="A popup drops out of the notch to ask a question, request a permission and report a finished task. Each answer lands in the Claude Code session behind it.">
+<img src="assets/demo.gif" width="800" alt="A floating popup asks a question. One click sends it into the notch, where it is answered. It comes back out of the notch to request a permission and to report a finished task. Each answer lands in the Claude Code session behind it.">
 
 </div>
 
@@ -30,14 +30,6 @@ Start a new Claude Code session. That's it.
 - **Something is waiting on you.** One plain sentence when a long job ends. Your reply wakes the session.
 
 Not on every turn. Several sessions waiting? One popup at a time.
-
-## In the notch, or floating
-
-<p align="center"><img src="assets/notch.gif" width="520" alt="The popup shrinks to a dot beside the notch, opens again, detaches into a floating window and goes back into the notch."></p>
-
-- **Out of the notch.** That is where it opens. On a screen without a notch, a small pill at the top does the same job.
-- **Minimize it.** Only a dot and a count of what is waiting stay beside the notch. Click to open it again.
-- **Or let it float.** One click detaches it into a window you can drag anywhere, and one click sends it back. It opens the same way next time.
 
 ## Keys
 
