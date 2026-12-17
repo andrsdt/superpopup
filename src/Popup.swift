@@ -2,6 +2,8 @@ import SwiftUI
 import AppKit
 
 let closeNote = Notification.Name("dev.superpopup.close")
+/// What the process exits with once the popup has closed. 2 wakes the session (Stop hook).
+var exitCode: Int32 = 0
 
 extension Color {
     init(_ hex: UInt32) {
@@ -20,6 +22,8 @@ final class Popup: ObservableObject {
     @Published var text = ""
     @Published var toggled: Set<Int> = []
     @Published var live = false          // clicks and keys count only after a short grace period
+    @Published var closing = false       // answered or dismissed: the window plays its way out
+    var closeDelay: TimeInterval = 0
     private var replies: [Reply] = []
 
     init(asks: [Ask], cwd: String, session: String, transcript: String? = nil, watch: TranscriptWatch? = nil,
@@ -36,11 +40,17 @@ final class Popup: ObservableObject {
         if ask.multi { toggled.formSymmetricDifference([i]) } else { finish(.picked([i])) }
     }
     func send() { if live, let r = pending { finish(r) } }
-    func dismiss() { if live { exit(0) } }   // no output: Claude Code shows its normal prompt
+    func dismiss() { if live { close() } }   // no output: Claude Code shows its normal prompt
+
+    func close() {
+        guard !closing else { return }
+        closing = true; live = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + closeDelay) { exit(exitCode) }
+    }
 
     private func finish(_ r: Reply) {
         replies.append(r)
-        if replies.count == asks.count { onAnswer(replies); exit(0) }
+        if replies.count == asks.count { onAnswer(replies); return close() }
         text = ""; toggled = []; index += 1
     }
 
@@ -241,14 +251,16 @@ struct PopupView: View {
 
 final class Panel: NSPanel {
     var popup: Popup!
+    var fixed = false   // the notch window: never dragged, and allowed over the menu bar
     override var canBecomeKey: Bool { true }
+    override func constrainFrameRect(_ r: NSRect, to s: NSScreen?) -> NSRect { fixed ? r : super.constrainFrameRect(r, to: s) }
     private var press: NSPoint?, pressOrigin = NSPoint.zero, moving = false
 
     override func sendEvent(_ e: NSEvent) {
         // Drag from anywhere but the reply field to move the popup. Once it moves, the press never
         // becomes a click: dragging off an option must not pick it.
         let at = convertPoint(toScreen: e.locationInWindow)
-        switch e.type {
+        switch fixed ? .appKitDefined : e.type {
         case .leftMouseDown:
             let hit = contentView?.hitTest(contentView?.convert(e.locationInWindow, from: nil) ?? .zero)
             press = hit is NSText || hit is NSTextField ? nil : at
@@ -319,7 +331,7 @@ func show(_ popup: Popup) {
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
         guard idle > 0.8, lock < 0 || flock(lock, LOCK_EX | LOCK_NB) == 0 else { return }
         timer.invalidate()
-        panel = present(popup)
+        panel = notchStyle ? presentNotch(popup) : present(popup)
     }
     withExtendedLifetime(panel) { app.run() }
 }

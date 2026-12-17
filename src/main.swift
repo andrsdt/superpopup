@@ -79,7 +79,7 @@ func runHook() {
             guard case .text(let reply)? = $0.first else { return }
             // asyncRewake: exit code 2 wakes the idle session with what is on stderr.
             FileHandle.standardError.write(Data("The user replied from the popup: \(reply)\n".utf8))
-            exit(2)
+            exitCode = 2   // the popup exits with it once its closing animation ends
         })
     default: return
     }

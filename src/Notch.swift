@@ -1,0 +1,222 @@
+import SwiftUI
+import AppKit
+
+// Proof of concept: the popup grows out of the MacBook notch, the way the Dynamic Island grows on iPhone.
+// SUPERPOPUP_STYLE=card brings back the floating card.
+
+let notchStyle = env["SUPERPOPUP_STYLE"] != "card"
+private let accent = Color(0xf0875e)            // the logo's orange
+private let islandWidth: CGFloat = 440
+private let windowSize = NSSize(width: 540, height: 560)   // room for the open island and its shadow
+
+/// Where the notch is. Screens without one get a small pill that drops from the menu bar instead.
+struct NotchGeometry {
+    let screen: NSScreen, size: CGSize, real: Bool
+    static func find() -> NotchGeometry {
+        let s = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens[0]
+        if s.safeAreaInsets.top > 0, let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea {
+            return .init(screen: s, size: CGSize(width: s.frame.width - l.width - r.width, height: s.safeAreaInsets.top), real: true)
+        }
+        return .init(screen: s, size: CGSize(width: 190, height: max(NSStatusBar.system.thickness, 24)), real: false)
+    }
+}
+
+/// The notch outline: flush with the top edge, concave ears at the top corners, round at the bottom.
+struct NotchShape: Shape {
+    var top: CGFloat, bottom: CGFloat
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { .init(top, bottom) }
+        set { top = newValue.first; bottom = newValue.second }
+    }
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.minY))
+        p.addQuadCurve(to: CGPoint(x: r.minX + top, y: r.minY + top), control: CGPoint(x: r.minX + top, y: r.minY))
+        p.addLine(to: CGPoint(x: r.minX + top, y: r.maxY - bottom))
+        p.addQuadCurve(to: CGPoint(x: r.minX + top + bottom, y: r.maxY), control: CGPoint(x: r.minX + top, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.maxX - top - bottom, y: r.maxY))
+        p.addQuadCurve(to: CGPoint(x: r.maxX - top, y: r.maxY - bottom), control: CGPoint(x: r.maxX - top, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.maxX - top, y: r.minY + top))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY), control: CGPoint(x: r.maxX - top, y: r.minY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// Liquid Glass where the system has it (macOS 26 and later), a quiet fill before that.
+struct Pane<S: Shape>: ViewModifier {
+    let shape: S, lit: Bool
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            content.glassEffect(.regular.tint(.white.opacity(lit ? 0.16 : 0.06)).interactive(), in: shape)
+        } else {
+            content.background(.white.opacity(lit ? 0.16 : 0.08), in: shape)
+        }
+    }
+}
+
+struct NotchOption: View {
+    @ObservedObject var popup: Popup
+    let i: Int
+    var stretch = false   // in a two-column row: as tall as its neighbour
+    @State private var hover = false
+    var body: some View {
+        let on = popup.toggled.contains(i), shape = Capsule()
+        Button { popup.click(i) } label: {
+            HStack(spacing: 9) {
+                Text("\(i + 1)").font(.system(size: 10, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.75)).frame(width: 17, height: 17).background(.white.opacity(0.12), in: Circle())
+                Text(popup.ask.options[i]).font(.system(size: 12)).foregroundStyle(.white.opacity(0.94))
+                    .multilineTextAlignment(.leading).lineLimit(2)
+                Spacer(minLength: 0)
+                if popup.ask.multi {
+                    Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.system(size: 13))
+                        .foregroundStyle(on ? accent : .white.opacity(0.3))
+                }
+            }
+            .padding(.horizontal, 6).padding(.vertical, 4.5).frame(maxHeight: stretch ? .infinity : nil).contentShape(shape)
+            .modifier(Pane(shape: shape, lit: hover || on))
+        }
+        .buttonStyle(.plain).onHover { hover = $0 }
+        .help(i < popup.ask.tips.count ? popup.ask.tips[i] : "")
+        .accessibilityLabel("\(i + 1), \(popup.ask.options[i])").accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+struct NotchView: View {
+    @ObservedObject var popup: Popup
+    let notch: NotchGeometry
+    let maxContent: CGFloat
+    @State private var open = false
+    @State private var contentHeight: CGFloat = 0
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let expanded = open && !popup.closing
+        content
+            .frame(width: islandWidth, alignment: .top)
+            .fixedSize(horizontal: false, vertical: true)
+            .opacity(expanded ? 1 : 0).blur(radius: expanded ? 0 : 10).scaleEffect(expanded ? 1 : 0.86, anchor: .top)
+            .frame(width: expanded ? islandWidth : notch.size.width, height: expanded ? nil : notch.size.height, alignment: .top)
+            .background(.black)
+            .clipShape(NotchShape(top: expanded ? 12 : 6, bottom: expanded ? 24 : 12))
+            .shadow(color: .black.opacity(expanded ? 0.45 : 0), radius: 26, y: 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .environment(\.colorScheme, .dark)
+            .onAppear {
+                focused = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { withAnimation(.spring(response: 0.5, dampingFraction: 0.74)) { open = true } }
+            }
+            .animation(.spring(response: 0.36, dampingFraction: 0.9), value: popup.closing)
+            .animation(.smooth(duration: 0.3), value: popup.index)
+            .onChange(of: popup.index) { focused = true }
+    }
+
+    private var content: some View {
+        let ask = popup.ask
+        let parts = popup.header.components(separatedBy: " • ")
+        return VStack(alignment: .leading, spacing: 8) {
+            // The bar beside the notch: the project on the left, the branch on the right, like the island's two sides.
+            HStack(spacing: 7) {
+                Logo()
+                Text(parts[0]).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: notch.real ? notch.size.width + 12 : 12)
+                if parts.count > 1 {
+                    Label(parts[1], systemImage: "arrow.triangle.branch").font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.55)).lineLimit(1).labelStyle(.titleAndIcon)
+                }
+            }
+            .frame(height: notch.size.height)
+            .padding(.horizontal, -10)   // the ears are narrow: use them up to the island's edge
+
+            Group {
+                VStack(alignment: .leading, spacing: 9) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            // The title leads the sentence instead of taking a line of its own.
+                            (Text(ask.title.isEmpty ? "" : ask.title + "  ").font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white)
+                             + Text(ask.body).font(.system(size: 12.5)).foregroundColor(.white.opacity(ask.title.isEmpty ? 0.95 : 0.72)))
+                                .lineSpacing(1).textSelection(.enabled)
+                            if !ask.code.isEmpty {
+                                Text(ask.code).font(.system(size: 11, design: .monospaced)).foregroundStyle(.white.opacity(0.88))
+                                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .padding(.top, 3)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                    }
+                    .frame(height: min(contentHeight, maxContent)).scrollDisabled(contentHeight <= maxContent)
+                    .scrollIndicators(contentHeight <= maxContent ? .never : .automatic)
+
+                    if !ask.options.isEmpty {
+                        // Four or more options (permissions, mostly) go in two columns to keep the island short.
+                        if ask.options.count >= 4 {
+                            Grid(horizontalSpacing: 4, verticalSpacing: 3) {
+                                ForEach(Array(stride(from: 0, to: ask.options.count, by: 2)), id: \.self) { k in
+                                    GridRow {
+                                        NotchOption(popup: popup, i: k, stretch: true)
+                                        if k + 1 < ask.options.count { NotchOption(popup: popup, i: k + 1, stretch: true) } else { Color.clear }
+                                    }
+                                }
+                            }
+                        } else {
+                            VStack(spacing: 3) { ForEach(ask.options.indices, id: \.self) { NotchOption(popup: popup, i: $0) } }
+                        }
+                    }
+                    if ask.canReply { reply }
+                }
+                .id(popup.index).transition(.blurReplace)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 26).padding(.bottom, 14)
+    }
+
+    private var reply: some View {
+        let ready = popup.pending != nil
+        return HStack(alignment: .bottom, spacing: 8) {
+            TextField("", text: $popup.text, prompt: Text(placeholder).foregroundColor(.white.opacity(0.38)), axis: .vertical)
+                .textFieldStyle(.plain).font(.system(size: 12)).lineLimit(1...3).focused($focused)
+                .padding(.vertical, 3)
+            Button { popup.send() } label: {
+                Image(systemName: "arrow.up").font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(ready ? .white : .white.opacity(0.3))
+                    .frame(width: 20, height: 20).background(ready ? accent : .white.opacity(0.1), in: Circle())
+            }
+            .buttonStyle(.plain).disabled(!ready).animation(.smooth(duration: 0.2), value: ready)
+        }
+        .padding(.leading, 12).padding(.trailing, 4).padding(.vertical, 4)
+        .modifier(Pane(shape: Capsule(), lit: false))
+    }
+
+    private var placeholder: String {
+        // The keys live in the placeholder now that there is no hint row. Esc hands it to the terminal.
+        if popup.ask.multi { return "Numbers like 1,3, or an answer · esc for Terminal" }
+        return popup.ask.options.isEmpty ? "Reply to Claude · esc for Terminal" : "A number or an answer · esc for Terminal"
+    }
+}
+
+func presentNotch(_ popup: Popup) -> Panel {
+    let notch = NotchGeometry.find(), screen = notch.screen
+    popup.closeDelay = 0.4   // long enough for the island to fold back into the notch
+    let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    panel.popup = popup; panel.fixed = true
+    let host = NSHostingView(rootView: NotchView(popup: popup, notch: notch, maxContent: screen.frame.height * 0.18))
+    panel.contentView = host
+    panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
+    panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)   // over the menu bar
+    panel.hidesOnDeactivate = false
+    panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+    panel.title = "Superpopup"
+    panel.setFrame(NSRect(x: screen.frame.midX - windowSize.width / 2, y: screen.frame.maxY - windowSize.height,
+                          width: windowSize.width, height: windowSize.height), display: true)
+    panel.makeKeyAndOrderFront(nil)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { if !popup.closing { popup.live = true } }
+    #if TESTING
+    Script.run(panel, popup)
+    #endif
+    return panel
+}
