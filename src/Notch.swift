@@ -391,20 +391,22 @@ final class Presenter {
                           to: .init(shape: c.frame.insetBy(dx: shadowPad, dy: shadowPad), image: c.frame, ink: 0, radius: 18.s))
             n.panel.animationBehavior = .none; n.bar.animationBehavior = .none
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { n.panel.orderOut(nil); n.bar.orderOut(nil) }
-            // A picture cannot hold the glass, so the real card fades in over the landing morph instead of replacing it.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [self] in
-                // The card goes on top and only fades in, so the two never thin each other out mid-fade.
+            // A picture cannot hold the glass, so while the morph lands the real card fades in on top of it and the
+            // morph fades out underneath, together: one change from solid to glass, never a cut, never a second step.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { [self] in   // as it lands, so the two line up
                 m.level = NSWindow.Level(rawValue: c.level.rawValue - 1)
                 c.makeKeyAndOrderFront(nil)
                 card = c; notch = nil
-                // The glass blurs what is right behind it, the morph included: fade that out too, never cut it.
-                NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = 0.3; ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.2; ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                     c.animator().alphaValue = 1
-                }, completionHandler: {
-                    NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; m.animator().alphaValue = 0 },
-                                                        completionHandler: { m.orderOut(nil); self.busy = false })
-                })
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {   // a beat later, so the pair never thins out
+                    NSAnimationContext.runAnimationGroup({ ctx in
+                        ctx.duration = 0.22; ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                        m.animator().alphaValue = 0
+                    }, completionHandler: { m.orderOut(nil); self.busy = false })
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { if !self.popup.closing && !self.inNotch { self.popup.live = true } }
             }
         }
@@ -448,13 +450,26 @@ private struct MorphView: View {
     var body: some View {
         TimelineView(.animation) { tl in
             let t = tl.date.timeIntervalSince(start)
-            Canvas { ctx, _ in draw(&ctx, t) }
+            let blob = frame(t, a.shape, b.shape)
+            ZStack(alignment: .topLeading) {
+                // The same glass the card has, so the morph already reads as the card and the hand-off shows nothing.
+                Glass().clipShape(RoundedRectangle(cornerRadius: radius(t), style: .continuous))
+                    .frame(width: blob.width, height: blob.height).offset(x: blob.minX, y: blob.minY)
+                    .opacity(1 - ink(t))
+                Canvas { ctx, _ in draw(&ctx, t) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
+    private func ink(_ t: Double) -> Double { toNotch ? smooth(t, 0, 0.28) : 1 - smooth(t, 0.04, 0.3) }
+    private func radius(_ t: Double) -> CGFloat {
+        a.radius + (b.radius - a.radius) * CGFloat(min(1, max(0, spring(t, response: 0.5, damping: 0.72))))
+    }
+
     private func frame(_ t: Double, _ from: CGRect, _ to: CGRect) -> CGRect {
-        let p = spring(t, response: 0.55, damping: 0.68), q = spring(t, response: 0.5, damping: 0.6)
-        let v = abs(p - spring(t - 0.012, response: 0.55, damping: 0.68)) / 0.012   // speed, for squash and stretch
+        let p = spring(t, response: 0.55, damping: 0.8), q = spring(t, response: 0.5, damping: 0.72)
+        let v = abs(p - spring(t - 0.012, response: 0.55, damping: 0.8)) / 0.012   // speed, for squash and stretch
         let w = (from.width + (to.width - from.width) * q) * (1 - min(0.08, 0.015 * v))
         let h = (from.height + (to.height - from.height) * q) * (1 + min(0.12, 0.025 * v))
         let x = from.midX + (to.midX - from.midX) * p, y = from.midY + (to.midY - from.midY) * p
@@ -463,8 +478,7 @@ private struct MorphView: View {
 
     private func draw(_ ctx: inout GraphicsContext, _ t: Double) {
         let blob = frame(t, a.shape, b.shape), pic = frame(t, a.image, b.image)
-        let ink = toNotch ? smooth(t, 0, 0.28) : 1 - smooth(t, 0.04, 0.3)
-        let radius = a.radius + (b.radius - a.radius) * CGFloat(min(1, max(0, spring(t, response: 0.5, damping: 0.6))))
+        let ink = ink(t), radius = radius(t)
 
         // The shape: notch black that turns into the card, or the card turning into notch black.
         if ink > 0.01 {
