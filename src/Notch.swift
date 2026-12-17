@@ -167,7 +167,7 @@ struct NotchView: View {
             .environment(\.colorScheme, .dark)
             .onAppear {
                 focused = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { withAnimation(.spring(response: 0.5, dampingFraction: 0.74)) { open = true } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { withAnimation(.spring(response: 0.5, dampingFraction: 0.62)) { open = true } }
             }
             .animation(.spring(response: 0.36, dampingFraction: 0.9), value: popup.closing)
             .animation(.spring(response: 0.34, dampingFraction: 0.9), value: state.leaving)
@@ -355,10 +355,10 @@ final class Presenter {
                       to: .init(shape: target, image: target, ink: 1, radius: 10))
         card.animationBehavior = .none
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { card.orderOut(nil) }   // the morph is on screen by now
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) { [self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [self] in
             notch = presentNotch(popup, onDetach: { [unowned self] in toCard() })   // grows out of the notch the morph ended in
             self.card = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [self] in   // after the ripple
                 m.orderOut(nil); busy = false
                 if let n = notch, !n.state.minimized { n.panel.makeKeyAndOrderFront(nil) }   // the card took the keyboard with it
             }
@@ -378,7 +378,7 @@ final class Presenter {
                           to: .init(shape: c.frame.insetBy(dx: shadowPad, dy: shadowPad), image: c.frame, ink: 0, radius: 18.s))
             n.panel.animationBehavior = .none; n.bar.animationBehavior = .none
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { n.panel.orderOut(nil); n.bar.orderOut(nil) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [self] in   // once the wobble has settled
                 c.alphaValue = 1; c.makeKeyAndOrderFront(nil)
                 card = c; notch = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { m.orderOut(nil); self.busy = false }
@@ -403,7 +403,7 @@ struct MorphEnd { var shape: NSRect; var image: NSRect; var ink: Double; var rad
 
 /// A click-through window over both ends that plays the morph once.
 private func morph(_ image: NSImage?, from a: MorphEnd, to b: MorphEnd) -> NSPanel {
-    let area = a.image.union(b.image).union(a.shape).union(b.shape).insetBy(dx: -40, dy: -40)
+    let area = a.image.union(b.image).union(a.shape).union(b.shape).insetBy(dx: -110, dy: -70)
     func local(_ r: NSRect) -> CGRect { CGRect(x: r.minX - area.minX, y: area.maxY - r.maxY, width: r.width, height: r.height) }
     func flip(_ e: MorphEnd) -> MorphEnd { MorphEnd(shape: local(e.shape), image: local(e.image), ink: e.ink, radius: e.radius) }
     let w = NSPanel(contentRect: area, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -415,24 +415,92 @@ private func morph(_ image: NSImage?, from a: MorphEnd, to b: MorphEnd) -> NSPan
     return w
 }
 
+/// The morph, drawn frame by frame. Like two iPhones sharing a contact: the card and the notch stay joined by a
+/// liquid neck that stretches and snaps, a shimmer runs round the edge while it travels, and the notch sends out
+/// a ripple when they touch. Position and size ride two springs, the size one looser, so it lands with a wobble.
 private struct MorphView: View {
     let image: NSImage?, a: MorphEnd, b: MorphEnd
-    @State private var go = false
+    @State private var start = Date()
+    var toNotch: Bool { b.ink > a.ink }
+    var anchor: CGRect { toNotch ? b.shape : a.shape }
+
     var body: some View {
-        let e = go ? b : a
-        ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: e.radius, style: .continuous).fill(.black)
-                .opacity(e.ink).animation(.easeInOut(duration: 0.3), value: go)
-                .shadow(color: .black.opacity(0.35 * (1 - e.ink)), radius: 16)
-                .frame(width: e.shape.width, height: e.shape.height).offset(x: e.shape.minX, y: e.shape.minY)
-            if let image {
-                Image(nsImage: image).resizable()
-                    .opacity(1 - e.ink).blur(radius: 10 * e.ink).animation(.easeInOut(duration: 0.3), value: go)
-                    .frame(width: e.image.width, height: e.image.height).offset(x: e.image.minX, y: e.image.minY)
+        TimelineView(.animation) { tl in
+            let t = tl.date.timeIntervalSince(start)
+            Canvas { ctx, _ in draw(&ctx, t) }
+        }
+    }
+
+    private func frame(_ t: Double, _ from: CGRect, _ to: CGRect) -> CGRect {
+        let p = spring(t, response: 0.55, damping: 0.68), q = spring(t, response: 0.5, damping: 0.45)
+        let v = abs(p - spring(t - 0.012, response: 0.55, damping: 0.68)) / 0.012   // speed, for squash and stretch
+        let w = (from.width + (to.width - from.width) * q) * (1 - min(0.18, 0.035 * v))
+        let h = (from.height + (to.height - from.height) * q) * (1 + min(0.3, 0.06 * v))
+        let x = from.midX + (to.midX - from.midX) * p, y = from.midY + (to.midY - from.midY) * p
+        return CGRect(x: x - w / 2, y: y - h / 2, width: max(w, 1), height: max(h, 1))
+    }
+
+    private func draw(_ ctx: inout GraphicsContext, _ t: Double) {
+        let blob = frame(t, a.shape, b.shape), pic = frame(t, a.image, b.image)
+        let ink = toNotch ? smooth(t, 0, 0.28) : 1 - smooth(t, 0.12, 0.42)
+        let goo = toNotch ? ink * (1 - smooth(t, 0.55, 0.7)) : ink
+        let radius = a.radius + (b.radius - a.radius) * CGFloat(min(1, max(0, spring(t, response: 0.5, damping: 0.45))))
+
+        // The shimmer round the edge, strongest mid-flight.
+        let shine = sin(.pi * min(1, max(0, t / 0.6))) * 0.85
+        if shine > 0.01 {
+            var g = ctx; g.opacity = shine; g.addFilter(.blur(radius: 7))
+            let ring = Path(roundedRect: blob.insetBy(dx: -3, dy: -3), cornerRadius: radius + 3, style: .continuous)
+            g.stroke(ring, with: .conicGradient(Gradient(colors: [.white, Color(0x9fd8ff), Color(0xffb8dc), accent, Color(0xfff1c9), .white]),
+                                                center: CGPoint(x: blob.midX, y: blob.midY), angle: .degrees(t * 420)), lineWidth: 5)
+        }
+
+        // The liquid: blurred then cut at half alpha, so the notch, the neck and the card melt into one shape.
+        if goo > 0.01 {
+            ctx.drawLayer { l in
+                l.opacity = goo
+                l.addFilter(.alphaThreshold(min: 0.5, color: .black)); l.addFilter(.blur(radius: 9))
+                l.fill(Path(roundedRect: anchor, cornerRadius: 10, style: .continuous), with: .color(.black))
+                l.fill(Path(roundedRect: blob, cornerRadius: radius, style: .continuous), with: .color(.black))
+                let top = CGPoint(x: anchor.midX, y: anchor.maxY - 4), end = CGPoint(x: blob.midX, y: blob.minY + 4)
+                let hold = max(0, 1 - hypot(end.x - top.x, end.y - top.y) / 330)   // the neck thins with distance, then snaps
+                if hold > 0 {
+                    for i in 0...16 {
+                        let u = Double(i) / 16, r = 15 * hold * (0.45 + 0.55 * abs(2 * u - 1))
+                        let c = CGPoint(x: top.x + (end.x - top.x) * u, y: top.y + (end.y - top.y) * u)
+                        l.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)), with: .color(.black))
+                    }
+                }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .animation(.spring(response: 0.5, dampingFraction: 0.84), value: go)
-        .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { go = true } }
+
+        // The card itself, dissolving into the liquid or out of it.
+        if let image, ink < 0.99 {
+            var l = ctx; l.opacity = 1 - ink; l.addFilter(.blur(radius: 10 * ink))
+            l.draw(l.resolve(Image(nsImage: image)), in: pic)
+        }
+
+        // The ripple from the notch at the moment of touch.
+        let touch = toNotch ? 0.3 : 0.0
+        for (k, delay) in [0.0, 0.13].enumerated() {
+            let u = (t - touch - delay) / 0.6
+            guard u > 0, u < 1 else { continue }
+            let e = 1 - pow(1 - u, 3), ring = anchor.insetBy(dx: -90 * e, dy: -46 * e)
+            var g = ctx; g.opacity = (1 - u) * (k == 0 ? 0.9 : 0.55); g.addFilter(.blur(radius: 2 + 4 * u))
+            g.stroke(Path(roundedRect: ring, cornerRadius: 12 + 30 * e, style: .continuous),
+                     with: .linearGradient(Gradient(colors: [.white, Color(0x9fd8ff), accent]), startPoint: CGPoint(x: ring.minX, y: ring.minY),
+                                           endPoint: CGPoint(x: ring.maxX, y: ring.maxY)), lineWidth: 3 * (1 - u) + 0.5)
+        }
     }
+}
+
+/// A damped spring from 0 to 1, overshooting when damping is under 1.
+private func spring(_ t: Double, response: Double, damping z: Double) -> Double {
+    guard t > 0 else { return 0 }
+    let w = 2 * .pi / response, wd = w * (1 - z * z).squareRoot()
+    return 1 - exp(-z * w * t) * (cos(wd * t) + z * w / wd * sin(wd * t))
+}
+
+private func smooth(_ t: Double, _ from: Double, _ to: Double) -> Double {
+    let x = min(1, max(0, (t - from) / (to - from))); return x * x * (3 - 2 * x)
 }
