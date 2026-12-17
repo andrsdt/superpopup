@@ -167,7 +167,7 @@ struct NotchView: View {
             .environment(\.colorScheme, .dark)
             .onAppear {
                 focused = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { withAnimation(.spring(response: 0.5, dampingFraction: 0.62)) { open = true } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { withAnimation(.spring(response: 0.5, dampingFraction: 0.68)) { open = true } }
             }
             .animation(.spring(response: 0.36, dampingFraction: 0.9), value: popup.closing)
             .animation(.spring(response: 0.34, dampingFraction: 0.9), value: state.leaving)
@@ -415,9 +415,9 @@ private func morph(_ image: NSImage?, from a: MorphEnd, to b: MorphEnd) -> NSPan
     return w
 }
 
-/// The morph, drawn frame by frame. Like two iPhones sharing a contact: the card and the notch stay joined by a
-/// liquid neck that stretches and snaps, a shimmer runs round the edge while it travels, and the notch sends out
-/// a ripple when they touch. Position and size ride two springs, the size one looser, so it lands with a wobble.
+/// The morph, drawn frame by frame. Like two iPhones sharing a contact, quietly: the card and the notch stay joined
+/// by a liquid neck that stretches and snaps, and a faint ring leaves the notch when they touch. Position and size
+/// ride two springs, the size one a little looser, so it lands with a slight wobble.
 private struct MorphView: View {
     let image: NSImage?, a: MorphEnd, b: MorphEnd
     @State private var start = Date()
@@ -432,10 +432,10 @@ private struct MorphView: View {
     }
 
     private func frame(_ t: Double, _ from: CGRect, _ to: CGRect) -> CGRect {
-        let p = spring(t, response: 0.55, damping: 0.68), q = spring(t, response: 0.5, damping: 0.45)
+        let p = spring(t, response: 0.55, damping: 0.68), q = spring(t, response: 0.5, damping: 0.6)
         let v = abs(p - spring(t - 0.012, response: 0.55, damping: 0.68)) / 0.012   // speed, for squash and stretch
-        let w = (from.width + (to.width - from.width) * q) * (1 - min(0.18, 0.035 * v))
-        let h = (from.height + (to.height - from.height) * q) * (1 + min(0.3, 0.06 * v))
+        let w = (from.width + (to.width - from.width) * q) * (1 - min(0.08, 0.015 * v))
+        let h = (from.height + (to.height - from.height) * q) * (1 + min(0.12, 0.025 * v))
         let x = from.midX + (to.midX - from.midX) * p, y = from.midY + (to.midY - from.midY) * p
         return CGRect(x: x - w / 2, y: y - h / 2, width: max(w, 1), height: max(h, 1))
     }
@@ -444,16 +444,7 @@ private struct MorphView: View {
         let blob = frame(t, a.shape, b.shape), pic = frame(t, a.image, b.image)
         let ink = toNotch ? smooth(t, 0, 0.28) : 1 - smooth(t, 0.12, 0.42)
         let goo = toNotch ? ink * (1 - smooth(t, 0.55, 0.7)) : ink
-        let radius = a.radius + (b.radius - a.radius) * CGFloat(min(1, max(0, spring(t, response: 0.5, damping: 0.45))))
-
-        // The shimmer round the edge, strongest mid-flight.
-        let shine = sin(.pi * min(1, max(0, t / 0.6))) * 0.85
-        if shine > 0.01 {
-            var g = ctx; g.opacity = shine; g.addFilter(.blur(radius: 7))
-            let ring = Path(roundedRect: blob.insetBy(dx: -3, dy: -3), cornerRadius: radius + 3, style: .continuous)
-            g.stroke(ring, with: .conicGradient(Gradient(colors: [.white, Color(0x9fd8ff), Color(0xffb8dc), accent, Color(0xfff1c9), .white]),
-                                                center: CGPoint(x: blob.midX, y: blob.midY), angle: .degrees(t * 420)), lineWidth: 5)
-        }
+        let radius = a.radius + (b.radius - a.radius) * CGFloat(min(1, max(0, spring(t, response: 0.5, damping: 0.6))))
 
         // The liquid: blurred then cut at half alpha, so the notch, the neck and the card melt into one shape.
         if goo > 0.01 {
@@ -480,16 +471,12 @@ private struct MorphView: View {
             l.draw(l.resolve(Image(nsImage: image)), in: pic)
         }
 
-        // The ripple from the notch at the moment of touch.
-        let touch = toNotch ? 0.3 : 0.0
-        for (k, delay) in [0.0, 0.13].enumerated() {
-            let u = (t - touch - delay) / 0.6
-            guard u > 0, u < 1 else { continue }
-            let e = 1 - pow(1 - u, 3), ring = anchor.insetBy(dx: -90 * e, dy: -46 * e)
-            var g = ctx; g.opacity = (1 - u) * (k == 0 ? 0.9 : 0.55); g.addFilter(.blur(radius: 2 + 4 * u))
-            g.stroke(Path(roundedRect: ring, cornerRadius: 12 + 30 * e, style: .continuous),
-                     with: .linearGradient(Gradient(colors: [.white, Color(0x9fd8ff), accent]), startPoint: CGPoint(x: ring.minX, y: ring.minY),
-                                           endPoint: CGPoint(x: ring.maxX, y: ring.maxY)), lineWidth: 3 * (1 - u) + 0.5)
+        // A faint ring from the notch at the moment of touch.
+        let u = (t - (toNotch ? 0.3 : 0.0)) / 0.55
+        if u > 0, u < 1 {
+            let e = 1 - pow(1 - u, 3), ring = anchor.insetBy(dx: -60 * e, dy: -30 * e)
+            var g = ctx; g.opacity = (1 - u) * 0.22; g.addFilter(.blur(radius: 1.5 + 3 * u))
+            g.stroke(Path(roundedRect: ring, cornerRadius: 12 + 20 * e, style: .continuous), with: .color(.white), lineWidth: 1.5)
         }
     }
 }
