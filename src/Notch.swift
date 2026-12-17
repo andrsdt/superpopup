@@ -193,12 +193,12 @@ struct NotchView: View {
                     Image(systemName: "macwindow").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
                         .frame(width: 20, height: 20).background(.white.opacity(0.12), in: Circle())
                 }
-                .buttonStyle(.plain).help("Detach into a floating window").accessibilityLabel("Detach")
+                .buttonStyle(.plain).focusEffectDisabled().help("Detach into a floating window").accessibilityLabel("Detach")
                 Button { state.set(minimized: true) } label: {
                     Image(systemName: "chevron.up").font(.system(size: 9, weight: .bold)).foregroundStyle(.white.opacity(0.7))
                         .frame(width: 20, height: 20).background(.white.opacity(0.12), in: Circle())
                 }
-                .buttonStyle(.plain).help("Minimize to the notch").accessibilityLabel("Minimize")
+                .buttonStyle(.plain).focusEffectDisabled().help("Minimize to the notch").accessibilityLabel("Minimize")
             }
             .frame(height: notch.size.height)
             .padding(.horizontal, -10)   // the ears are narrow: use them up to the island's edge
@@ -217,6 +217,19 @@ struct NotchView: View {
                                     .padding(.horizontal, 10).padding(.vertical, 6)
                                     .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                                     .padding(.top, 3)
+                            }
+                            if !ask.links.isEmpty {
+                                HStack(spacing: 5) {
+                                    ForEach(ask.links, id: \.url) { l in
+                                        Button { popup.open(l) } label: {
+                                            Label(l.label, systemImage: "arrow.up.right").font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+                                                .foregroundStyle(.white).padding(.horizontal, 10).frame(height: 23)
+                                                .background(.white.opacity(0.12), in: Capsule())
+                                        }
+                                        .buttonStyle(.plain).focusEffectDisabled().help(l.url.absoluteString)
+                                    }
+                                }
+                                .padding(.top, 2)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)

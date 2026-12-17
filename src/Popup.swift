@@ -40,7 +40,12 @@ final class Popup: ObservableObject {
         if ask.multi { toggled.formSymmetricDifference([i]) } else { finish(.picked([i])) }
     }
     func send() { if live, let r = pending { finish(r) } }
-    func dismiss() { if live { close() } }   // no output: Claude Code shows its normal prompt
+    func dismiss() { if live { close() } }
+    /// Opens a link in the browser. A note has nothing else to answer, so opening its link closes it.
+    func open(_ link: Link) {
+        NSWorkspace.shared.open(link.url)
+        if ask.options.isEmpty && !ask.isPermission && asks.count == 1 { dismiss() }
+    }   // no output: Claude Code shows its normal prompt
 
     func close() {
         guard !closing else { return }
@@ -199,7 +204,7 @@ struct PopupView: View {
                         Image(systemName: "menubar.rectangle").font(.system(size: 10.s, weight: .medium)).foregroundStyle(Color(0xdededd))
                             .frame(width: 28.5.s, height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 14.25.s))
                     }
-                    .buttonStyle(.plain).help("Move to the notch").accessibilityLabel("Move to the notch")
+                    .buttonStyle(.plain).focusEffectDisabled().help("Move to the notch").accessibilityLabel("Move to the notch")
                 }
             }
 
@@ -209,6 +214,18 @@ struct PopupView: View {
                         if !ask.title.isEmpty { Text(ask.title).font(.system(size: 11.5.s, weight: .semibold)) }
                         if !ask.body.isEmpty { Text(ask.body).font(.system(size: 11.5.s)).tracking((-0.05).s).lineSpacing((0.5).s).textSelection(.enabled) }
                         if !ask.code.isEmpty { CodeBlock(code: ask.code, isShell: ask.title == "Bash command").padding(.trailing, 14.s) }
+                        if !ask.links.isEmpty {
+                            HStack(spacing: 5.s) {
+                                ForEach(ask.links, id: \.url) { l in
+                                    Button { popup.open(l) } label: {
+                                        Label(l.label, systemImage: "arrow.up.right").font(.system(size: 10.s, weight: .medium)).lineLimit(1)
+                                            .padding(.horizontal, 9.s).frame(height: 21.s).background(.white.opacity(0.1), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain).focusEffectDisabled().help(l.url.absoluteString)
+                                }
+                            }
+                            .padding(.top, 2.s)
+                        }
                     }
                     .foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 13.5.s).padding(.top, 14.s).padding(.bottom, (ask.options.isEmpty ? 28.5 : ask.code.isEmpty ? 14 : 12).s)
