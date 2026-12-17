@@ -81,6 +81,7 @@
   .log { min-height: 26px; margin: 16px 0 0 4px; font-size: 15px; font-weight: 600; }
   .log:empty::before { content: "Try it: press 1, 2 or 3, or type an answer."; font-weight: 400; color: var(--soft); }
 
+  .popup.gone { visibility: hidden; }
   .popup.enter { animation: rise .5s cubic-bezier(.2, .9, .25, 1.15) both; }
   @keyframes rise { from { opacity: 0; transform: translateY(26px) scale(.97); } }
   @media (prefers-reduced-motion: reduce) { .popup.enter { animation: none; } }
@@ -204,10 +205,14 @@ function update() { send.classList.toggle("ready", input.value.trim() !== ""); }
 function answer(a) {
   if (busy || !a) return;
   busy = true;
+  const typing = document.activeElement === input;
   log.textContent = scenes[i].done(a);
-  const k = scenes[i].options.indexOf(a);
-  if (k >= 0) card.querySelectorAll(".opt")[k].classList.add("on");
-  setTimeout(() => { i = (i + 1) % scenes.length; busy = false; render(); }, 900);
+  popup.classList.add("gone");          // closes at once, like the real one
+  setTimeout(() => {                    // the next one rises 0.75 s later
+    i = (i + 1) % scenes.length; busy = false;
+    popup.classList.remove("gone"); render();
+    if (typing) input.focus();
+  }, 750);
 }
 
 card.addEventListener("click", e => { const b = e.target.closest(".opt"); if (b) answer(scenes[i].options[b.dataset.k]); });
