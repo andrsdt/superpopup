@@ -23,6 +23,7 @@ final class Popup: ObservableObject {
     @Published var toggled: Set<Int> = []
     @Published var live = false          // clicks and keys count only after a short grace period
     @Published var closing = false       // answered or dismissed: the window plays its way out
+    var holdLayout = false               // folding or unfolding: measuring the layout every tick stutters the spring
     var closeDelay: TimeInterval = 0
     private var replies: [Reply] = []
 
@@ -264,7 +265,8 @@ struct PopupView: View {
             }
             .frame(height: 104.s).modifier(Block(fill: Color(0x191818), radius: 18.s, rim: false, tint: 0.74))
         }
-        .frame(width: 359.5.s).padding(shadowPad).fixedSize().environment(\.colorScheme, .dark)
+        .frame(width: 359.5.s)
+        .padding(shadowPad).fixedSize().environment(\.colorScheme, .dark)
         .onAppear { focused = true }.onChange(of: popup.index) { focused = true }
     }
 
@@ -387,7 +389,10 @@ func present(_ popup: Popup, appear: Bool = true, top: NSScreen? = nil, onDock: 
     let screen = NSScreen.main ?? NSScreen.screens[0]
     let host = NSHostingView(rootView: PopupView(popup: popup, onDock: onDock, maxContent: screen.visibleFrame.height * 0.45))
     host.sizingOptions = [.intrinsicContentSize]
-    panel.contentView = host
+    // A plain layer above the card, so the notch reveal can mask it in Core Animation (see reveal()).
+    let container = NSView(); container.wantsLayer = true
+    host.autoresizingMask = [.width, .height]; container.addSubview(host)
+    panel.contentView = container
     panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false   // the blocks draw their own
     panel.level = .floating; panel.hidesOnDeactivate = false; panel.isMovableByWindowBackground = true
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -411,7 +416,7 @@ func present(_ popup: Popup, appear: Bool = true, top: NSScreen? = nil, onDock: 
         resizing = false
     }
     host.postsFrameChangedNotifications = true
-    Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in fit() }   // follows text and question changes
+    Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in if !popup.holdLayout && panel.isVisible { fit() } }   // follows text and question changes; not once docked
     NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { _ in
         guard !resizing, panel.frame.origin != origin else { return }
         pinned = nil
@@ -475,7 +480,7 @@ enum Script {
                 DispatchQueue.main.asyncAfter(deadline: .now() + at) {
                     if p[0] == "dock" { presenter?.toNotch() } else { presenter?.toCard() }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                        FileHandle.standardError.write(Data("\(p[0]) notch=\(presenter?.inNotch ?? false) key=\(panel.isKeyWindow) visible=\(panel.isVisible) windows=\(NSApp.windows.filter(\.isVisible).count)\n".utf8))
+                        FileHandle.standardError.write(Data("\(p[0]) notch=\(presenter?.inNotch ?? false) key=\(panel.isKeyWindow) app=\(NSApp.isActive) keywin=\(NSApp.keyWindow.map { "\($0.frame.size)" } ?? "none") visible=\(panel.isVisible) windows=\(NSApp.windows.filter(\.isVisible).count)\n".utf8))
                     }
                 }
                 at += 1.5

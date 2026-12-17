@@ -360,21 +360,25 @@ final class Presenter {
         #endif
     }
 
+    // One object, never two: the real card (its glass included) folds up under the notch, or unfolds from it.
+
     func toNotch() {
         guard !inNotch, !busy, !popup.closing, let card else { return }
         busy = true; inNotch = true; save("mode", "notch"); popup.live = false
-        let target = notchRect()
-        let shot = snapshot(card)
-        let m = morph(shot, outline: shot, from: .init(shape: card.frame.insetBy(dx: shadowPad, dy: shadowPad), image: card.frame, ink: 0, radius: 18.s),
-                      to: .init(shape: target, image: target, ink: 1, radius: 10))
-        card.animationBehavior = .none
-        NSAnimationContext.runAnimationGroup({ $0.duration = 0.15; card.animator().alphaValue = 0 }, completionHandler: { card.orderOut(nil) })
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [self] in
-            notch = presentNotch(popup, onDetach: { [unowned self] in toCard() })   // grows out of the notch the morph ended in
+        popup.holdLayout = true
+        reveal(card, open: false, response: 0.32, damping: 0.95)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {   // the sliver it ends as fades into the island
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.14; card.animator().alphaValue = 0 }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in   // early: the island window takes a frame or two to show
+            notch = presentNotch(popup, onDetach: { [unowned self] in toCard() })   // the island opens as the card goes in
             self.card = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [self] in   // after the ripple
-                m.orderOut(nil); busy = false
-                if let n = notch, !n.state.minimized { n.panel.makeKeyAndOrderFront(nil) }   // the card took the keyboard with it
+            card.ignoresMouseEvents = true
+            // Late: hiding a window while the island springs open freezes the spring for a few frames, then it snaps.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [self] in
+                card.orderOut(nil)
+                if let n = notch, !n.state.minimized, !n.panel.isKeyWindow { n.panel.makeKeyAndOrderFront(nil) }   // the card may have kept the keyboard
+                busy = false; popup.holdLayout = false
             }
         }
     }
@@ -383,137 +387,51 @@ final class Presenter {
         guard inNotch, !busy, !popup.closing, let n = notch else { return }
         busy = true; inNotch = false; save("mode", "card"); popup.live = false
         popup.closeDelay = cardCloseDelay
-        n.state.leaving = true   // the island folds back into the notch first
+        popup.holdLayout = true
+        n.state.leaving = true                    // the island folds into the notch
         let c = present(popup, appear: false, top: NotchGeometry.find().screen, onDock: { [unowned self] in toNotch() })
-        c.alphaValue = 0; c.orderFrontRegardless()   // laid out and drawable, so it can be pictured for the morph
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [self] in
-            // No picture of the card: a picture cannot carry the glass. The notch's black grows into the card's
-            // outline and dissolves while the real card, glass and all, fades in on top of it, all at once.
-            let start = notchRect(), outline = snapshot(c)
-            let m = morph(nil, outline: outline, from: .init(shape: start, image: start, ink: 1, radius: 10),
-                          to: .init(shape: c.frame.insetBy(dx: shadowPad, dy: shadowPad), image: c.frame, ink: 0, radius: 18.s))
-            n.panel.animationBehavior = .none; n.bar.animationBehavior = .none
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { n.panel.orderOut(nil); n.bar.orderOut(nil) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [self] in
-                c.level = NSWindow.Level(rawValue: m.level.rawValue + 1)   // over the morph while it lands
-                c.makeKeyAndOrderFront(nil)
-                card = c; notch = nil
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.34; ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    c.animator().alphaValue = 1
-                }
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.62) { [self] in
-                m.orderOut(nil); c.level = .floating; busy = false
+        reveal(c, open: false, response: 0, damping: 1)   // start as the sliver, hidden
+        c.orderFrontRegardless()                  // its first, slow render happens now, not mid-animation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
+            n.panel.orderOut(nil); n.bar.orderOut(nil)   // folded to the notch's own size by now
+            c.makeKeyAndOrderFront(nil)
+            card = c; notch = nil
+            reveal(c, open: true, response: 0.42, damping: 0.86) { [self] in
+                busy = false; popup.holdLayout = false
                 if !popup.closing && !inNotch { popup.live = true }
             }
         }
+    }
+
+    /// Shows the card through its outline growing from a notch-wide sliver at its top centre, or shrinking back into
+    /// one: a spring on a mask, run by Core Animation. The card itself never moves or scales, so its glass keeps
+    /// blurring the whole way (the system turns the blur off on a transformed window). response 0 sets, no animation.
+    private func reveal(_ w: NSWindow, open: Bool, response: Double, damping: Double, done: (() -> Void)? = nil) {
+        guard let v = w.contentView, let layer = v.layer else { return }
+        let b = v.bounds, sliver = NSSize(width: min(NotchGeometry.find().size.width, b.width), height: 4)
+        let top = v.isFlipped ? shadowPad : b.height - shadowPad
+        let small = CGPath(roundedRect: CGRect(x: b.midX - sliver.width / 2, y: v.isFlipped ? top : top - sliver.height,
+                                               width: sliver.width, height: sliver.height), cornerWidth: 2, cornerHeight: 2, transform: nil)
+        let full = CGPath(roundedRect: b, cornerWidth: 18.s, cornerHeight: 18.s, transform: nil)
+        let mask = (layer.mask as? CAShapeLayer) ?? CAShapeLayer()
+        layer.mask = mask
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { if open { layer.mask = nil }; done?() }   // open: nothing left to clip
+        mask.path = open ? full : small
+        if response > 0 {
+            let a = CASpringAnimation(keyPath: "path")
+            let k = pow(2 * .pi / response, 2)
+            a.mass = 1; a.stiffness = k; a.damping = 2 * damping * k.squareRoot()
+            a.duration = min(a.settlingDuration, response * 1.2)
+            a.fromValue = open ? small : full; a.toValue = open ? full : small
+            a.beginTime = mask.convertTime(CACurrentMediaTime(), from: nil) + 0.02; a.fillMode = .backwards
+            mask.add(a, forKey: "reveal")
+        }
+        CATransaction.commit()
     }
 
     private func notchRect() -> NSRect {
         let g = NotchGeometry.find(), f = g.screen.frame
         return NSRect(x: f.midX - g.size.width / 2, y: f.maxY - g.size.height, width: g.size.width, height: g.size.height)
     }
-}
-
-private func snapshot(_ w: NSWindow) -> NSImage? {
-    guard let v = w.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
-    v.cacheDisplay(in: v.bounds, to: rep)
-    let img = NSImage(size: v.bounds.size); img.addRepresentation(rep); return img
-}
-
-/// Where the picture is solid (the card's pieces), opaque white; its shadow and the gaps, clear.
-private func solidOutline(_ image: NSImage) -> NSImage? {
-    guard let src = image.representations.first as? NSBitmapImageRep, let px = src.bitmapData,
-          src.bitsPerSample == 8, src.samplesPerPixel == 4, !src.isPlanar,
-          let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: src.pixelsWide, pixelsHigh: src.pixelsHigh, bitsPerSample: 8,
-                                     samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32),
-          let out = rep.bitmapData else { return nil }
-    let alpha = src.bitmapFormat.contains(.alphaFirst) ? 0 : 3
-    for y in 0..<src.pixelsHigh {
-        for x in 0..<src.pixelsWide {
-            let solid: UInt8 = px[y * src.bytesPerRow + x * 4 + alpha] > 127 ? 255 : 0
-            let i = (y * rep.bytesPerRow) + x * 4
-            out[i] = solid; out[i + 1] = solid; out[i + 2] = solid; out[i + 3] = solid
-        }
-    }
-    let img = NSImage(size: image.size); img.addRepresentation(rep); return img
-}
-
-struct MorphEnd { var shape: NSRect; var image: NSRect; var ink: Double; var radius: CGFloat }
-
-/// A click-through window over both ends that plays the morph once.
-private func morph(_ image: NSImage?, outline: NSImage?, from a: MorphEnd, to b: MorphEnd) -> NSPanel {
-    let area = a.image.union(b.image).union(a.shape).union(b.shape).insetBy(dx: -40, dy: -40)
-    func local(_ r: NSRect) -> CGRect { CGRect(x: r.minX - area.minX, y: area.maxY - r.maxY, width: r.width, height: r.height) }
-    func flip(_ e: MorphEnd) -> MorphEnd { MorphEnd(shape: local(e.shape), image: local(e.image), ink: e.ink, radius: e.radius) }
-    let w = NSPanel(contentRect: area, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-    w.isOpaque = false; w.backgroundColor = .clear; w.hasShadow = false; w.ignoresMouseEvents = true; w.animationBehavior = .none
-    w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 3)
-    w.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-    w.contentView = NSHostingView(rootView: MorphView(image: image, outline: outline.flatMap(solidOutline), a: flip(a), b: flip(b)))
-    w.setFrame(area, display: true); w.orderFrontRegardless()
-    return w
-}
-
-/// The morph, drawn frame by frame: the card's outline and the notch's black blend into each other while it moves.
-/// Position and size ride two springs, the size one a little looser, so it lands with a slight wobble.
-private struct MorphView: View {
-    let image: NSImage?, outline: NSImage?, a: MorphEnd, b: MorphEnd
-    @State private var start = Date()
-    var toNotch: Bool { b.ink > a.ink }
-
-    var body: some View {
-        TimelineView(.animation) { tl in
-            let t = tl.date.timeIntervalSince(start)
-            Canvas { ctx, _ in draw(&ctx, t) }
-        }
-    }
-
-    private func ink(_ t: Double) -> Double { toNotch ? smooth(t, 0, 0.28) : 1 - smooth(t, 0.1, 0.45) }
-    private func radius(_ t: Double) -> CGFloat {
-        a.radius + (b.radius - a.radius) * CGFloat(min(1, max(0, spring(t, response: 0.5, damping: 0.72))))
-    }
-
-    private func frame(_ t: Double, _ from: CGRect, _ to: CGRect) -> CGRect {
-        let p = spring(t, response: 0.55, damping: 0.8), q = spring(t, response: 0.5, damping: 0.72)
-        let v = abs(p - spring(t - 0.012, response: 0.55, damping: 0.8)) / 0.012   // speed, for squash and stretch
-        let w = (from.width + (to.width - from.width) * q) * (1 - min(0.08, 0.015 * v))
-        let h = (from.height + (to.height - from.height) * q) * (1 + min(0.12, 0.025 * v))
-        let x = from.midX + (to.midX - from.midX) * p, y = from.midY + (to.midY - from.midY) * p
-        return CGRect(x: x - w / 2, y: y - h / 2, width: max(w, 1), height: max(h, 1))
-    }
-
-    private func draw(_ ctx: inout GraphicsContext, _ t: Double) {
-        let blob = frame(t, a.shape, b.shape), pic = frame(t, a.image, b.image)
-        let ink = ink(t), radius = radius(t)
-
-        // The shape: notch black in the card's own outline (its pieces, never the gaps between them).
-        if ink > 0.01 {
-            var l = ctx; l.opacity = ink
-            if let outline {
-                l.addFilter(.colorMultiply(.black)); l.draw(l.resolve(Image(nsImage: outline)), in: pic)
-            } else {
-                l.fill(Path(roundedRect: blob, cornerRadius: radius, style: .continuous), with: .color(.black))
-            }
-        }
-
-        // The card itself, dissolving into the liquid or out of it.
-        if let image, ink < 0.99 {
-            var l = ctx; l.opacity = 1 - ink; l.addFilter(.blur(radius: 10 * ink))
-            l.draw(l.resolve(Image(nsImage: image)), in: pic)
-        }
-
-    }
-}
-
-/// A damped spring from 0 to 1, overshooting when damping is under 1.
-private func spring(_ t: Double, response: Double, damping z: Double) -> Double {
-    guard t > 0 else { return 0 }
-    let w = 2 * .pi / response, wd = w * (1 - z * z).squareRoot()
-    return 1 - exp(-z * w * t) * (cos(wd * t) + z * w / wd * sin(wd * t))
-}
-
-private func smooth(_ t: Double, _ from: Double, _ to: Double) -> Double {
-    let x = min(1, max(0, (t - from) / (to - from))); return x * x * (3 - 2 * x)
 }
