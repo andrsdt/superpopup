@@ -183,12 +183,12 @@ struct PopupView: View {
                     .focused($focused).disabled(!ask.canReply)
                     .padding(.horizontal, 18.5.s).padding(.top, 15.s).frame(maxHeight: .infinity, alignment: .top)
                 HStack(spacing: 5.s) {
-                    Text("Claude Code").foregroundStyle(Color(0x8b8b8a))
+                    Text("Claude Code").foregroundStyle(Color(0x8b8b8a)).lineLimit(1)
                     Spacer()
-                    Button { popup.dismiss() } label: { HStack(spacing: 5.s) { Text("Dismiss").foregroundStyle(Color(0x8b8b8a)); Text("esc").font(.system(size: 8.s, weight: .semibold)).foregroundStyle(Color(0xdededd))
+                    Button { popup.dismiss() } label: { HStack(spacing: 5.s) { Text("Dismiss").foregroundStyle(Color(0x8b8b8a)).fixedSize(); Text("esc").font(.system(size: 8.s, weight: .semibold)).foregroundStyle(Color(0xdededd))
                         .padding(.leading, 2.5.s).frame(width: 25.s, height: 15.s, alignment: .leading)
                         .background(Color(0x4f4f4f), in: RoundedRectangle(cornerRadius: 3.5.s, style: .continuous)) } }
-                    Button { popup.send() } label: { HStack(spacing: 5.s) { Text("Send").foregroundStyle(Color(popup.pending == nil ? 0x5a5a59 : 0xdededd)); Image(systemName: "return").font(.system(size: 7.5.s, weight: .semibold))
+                    Button { popup.send() } label: { HStack(spacing: 5.s) { Text("Send").fixedSize().foregroundStyle(Color(popup.pending == nil ? 0x5a5a59 : 0xdededd)); Image(systemName: "return").font(.system(size: 7.5.s, weight: .semibold))
                         .foregroundStyle(Color(popup.pending == nil ? 0x7a7a79 : 0xdededd)).frame(width: 15.s, height: 15.s)
                         .background(Color(popup.pending == nil ? 0x383837 : 0x4f4f4f), in: RoundedRectangle(cornerRadius: 3.5.s, style: .continuous)) } }
                         .padding(.leading, 5.s)
