@@ -292,6 +292,7 @@ final class Panel: NSPanel {
     weak var host: NSView?    // the card's view: a window stretched for the flight to the notch is larger than it
     var fit: () -> Void = {}
     var stretch: (NSRect) -> Void = { _ in }   // take this frame, the card staying where it is on screen; fit() undoes it
+    var pin: (NSScreen) -> Void = { _ in }     // hang from the top centre of this screen again, until dragged
     #if TESTING
     override var canBecomeKey: Bool { env["SUPERPOPUP_NOKEY"] == nil }   // a recording never takes the keyboard from whoever is typing
     #else
@@ -435,6 +436,7 @@ func present(_ popup: Popup, appear: Bool = true, top: NSScreen? = nil, onDock: 
         resizing = false
     }
     panel.fit = fit
+    panel.pin = { pinned = $0 }
     panel.stretch = { f in
         stretched = true
         host.setFrameOrigin(NSPoint(x: panel.frame.minX - f.minX, y: panel.frame.minY - f.minY))
