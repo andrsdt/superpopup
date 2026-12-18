@@ -44,6 +44,8 @@ func runHook() {
     let cwd = input["cwd"] as? String ?? FileManager.default.currentDirectoryPath
 
     if event == "UserPromptSubmit" || event == "SessionEnd" {
+        // A finished background task comes in as a prompt too. Nobody typed it: the popups and the sentence stay.
+        if event == "UserPromptSubmit", (input["prompt"] as? String ?? "").hasPrefix("<task-notification>") { return }
         save("pending." + session, nil)
         if event == "SessionEnd" { save("bypass." + session, nil) }
         DistributedNotificationCenter.default().postNotificationName(closeNote, object: session, userInfo: nil, deliverImmediately: true)

@@ -38,6 +38,10 @@ CLAUDE_CODE_SESSION_ID=test $bin notify "All green."; SUPERPOPUP_KEYS="type ship
 ok "reply wakes the session" "$rc $(grep replied /tmp/superpopup-test.err)" "2 The user replied from the popup: ship it"
 CLAUDE_CODE_SESSION_ID=test $bin notify "Stale."; hook <<<'{'$base',"hook_event_name":"UserPromptSubmit"}'; SUPERPOPUP_KEYS="esc"; hook <<<"$STOP"; ok "a new prompt drops the old sentence" "$(grep -c key= /tmp/superpopup-test.err)" 0
 
+NOTE='{'$base',"hook_event_name":"UserPromptSubmit","prompt":"<task-notification>\n<task-id>x</task-id>"}'   # how a finished background task arrives
+CLAUDE_CODE_SESSION_ID=test $bin notify "Kept."; hook <<<"$NOTE"; SUPERPOPUP_KEYS="type ok;return"; hook <<<"$STOP"; rc=$?
+ok "a finished background task keeps the sentence" "$rc $(grep replied /tmp/superpopup-test.err)" "2 The user replied from the popup: ok"
+
 # muted folder, headless run
 $bin toggle off >/dev/null; SUPERPOPUP_KEYS="type 1;return"; ok "muted folder" "$(hook <<<"$P")" ''; $bin toggle on >/dev/null
 export CLAUDE_CODE_SESSION_ATTENDED=0; ok "headless run" "$(hook <<<"$P")" ''; unset CLAUDE_CODE_SESSION_ATTENDED
@@ -57,8 +61,10 @@ ok "a leftover with its own number is replaced" "$(ls "$tmp" | grep -c "superpop
 # a new prompt closes open and queued popups of that session, and only those
 SUPERPOPUP_KEYS="wait 60"
 $bin hook <<<"$P" & a=$!; sleep 2; $bin hook <<<"$P" & b=$!; $bin hook <<<"${P/\"test\"/\"other\"}" & c=$!; sleep 2
+alive() { echo "$(kill -0 $a 2>/dev/null && echo a)$(kill -0 $b 2>/dev/null && echo b)$(kill -0 $c 2>/dev/null && echo c)"; }
+$bin hook <<<"$NOTE"; sleep 1; ok "a finished background task closes nothing" "$(alive)" abc
 $bin hook <<<'{'$base',"hook_event_name":"UserPromptSubmit"}'; sleep 1
-ok "new prompt closes open and queued" "$(kill -0 $a 2>/dev/null && echo a)$(kill -0 $b 2>/dev/null && echo b)$(kill -0 $c 2>/dev/null && echo c)" c
+ok "new prompt closes open and queued" "$(alive)" c
 kill $c; wait 2>/dev/null
 
 # answered in the terminal: the transcript gets a result
