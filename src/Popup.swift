@@ -58,6 +58,8 @@ final class Popup: ObservableObject {
         replies.append(r)
         if replies.count == asks.count { onAnswer(replies); return close() }
         text = ""; toggled = []; index += 1
+        if let f = waitingFile { try? "\(asks.count - index)".write(toFile: f, atomically: false, encoding: .utf8) }
+        Waiting.shared.refresh()
     }
 
     lazy var header: String = {
@@ -128,6 +130,30 @@ struct Keycap: View {
     }
 }
 
+/// Answers still owed across every session, this one included.
+final class Waiting: ObservableObject {
+    static let shared = Waiting()
+    @Published var count = max(1, pendingCount())
+    init() { Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() } }
+    func refresh() { count = max(1, pendingCount()) }
+}
+
+/// The orange dot and that number: on the minimized notch, and on an open popup while more than one is owed.
+struct Count: View {
+    @ObservedObject private var waiting = Waiting.shared
+    var pulse = false, k: CGFloat = 1
+    var body: some View {
+        HStack(spacing: 5 * k) {
+            Image(systemName: "circle.fill").font(.system(size: 7 * k)).foregroundStyle(accent).symbolEffect(.pulse, isActive: pulse)
+            Text("\(waiting.count)").font(.system(size: 12 * k, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(.white).contentTransition(.numericText())
+        }
+        .animation(.smooth, value: waiting.count)
+        .accessibilityElement(children: .combine).accessibilityLabel("\(waiting.count) waiting on you")
+        .help("Answers waiting on you, this one included")
+    }
+}
+
 struct Logo: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 3.5.s, style: .continuous).fill(Color(0xd07a5b)).frame(width: 14.s, height: 14.s)
@@ -138,6 +164,7 @@ struct Logo: View {
 struct OptionRow: View {
     @ObservedObject var popup: Popup
     let i: Int
+    let label: String   // its own copy: a row on its way out outlives its question, and the next may have fewer options
     let last: Bool
     @State private var hover = false
     var body: some View {
@@ -145,7 +172,7 @@ struct OptionRow: View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: 6.s, bottomLeadingRadius: last ? 13.s : 6.s, bottomTrailingRadius: last ? 13.s : 6.s, topTrailingRadius: 6.s, style: .continuous)
         Button { popup.click(i) } label: {
             HStack(spacing: 8.s) {
-                Text(popup.ask.options[i]).font(.system(size: 10.s)).tracking((-0.03).s).foregroundStyle(Color(on ? 0xffffff : 0xcacac9))
+                Text(label).font(.system(size: 10.s)).tracking((-0.03).s).foregroundStyle(Color(on ? 0xffffff : 0xcacac9))
                     .lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 if on { Image(systemName: "checkmark").font(.system(size: 9.s, weight: .bold)).foregroundStyle(Color(0xf9ae66)) }
@@ -156,7 +183,7 @@ struct OptionRow: View {
         }
         .buttonStyle(.plain).onHover { hover = $0 }
         .help(i < popup.ask.tips.count ? popup.ask.tips[i] : "")
-        .accessibilityLabel("\(i + 1), \(popup.ask.options[i])").accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityLabel("\(i + 1), \(label)").accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -190,6 +217,7 @@ struct PopupView: View {
     var onDock: (() -> Void)? = nil
     @FocusState private var focused: Bool
     @State private var contentHeight: CGFloat = 0
+    @ObservedObject private var waiting = Waiting.shared
     let maxContent: CGFloat
 
     var body: some View {
@@ -202,6 +230,9 @@ struct PopupView: View {
                 }
                 .padding(.leading, 10.s).padding(.trailing, 9.5.s).frame(height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 13.s))
                 Spacer(minLength: 0)
+                if waiting.count > 1 {
+                    Count(k: 0.8.s).padding(.horizontal, 10.s).frame(height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 14.25.s))
+                }
                 if let onDock {
                     Button(action: onDock) {
                         Image(systemName: "menubar.rectangle").font(.system(size: 10.s, weight: .medium)).foregroundStyle(Color(0xdededd))
@@ -238,7 +269,7 @@ struct PopupView: View {
                 .scrollIndicators(contentHeight <= maxContent ? .never : .automatic)
                 if !ask.options.isEmpty {
                     VStack(spacing: 2.s) {
-                        ForEach(ask.options.indices, id: \.self) { OptionRow(popup: popup, i: $0, last: $0 == ask.options.count - 1) }
+                        ForEach(ask.options.indices, id: \.self) { OptionRow(popup: popup, i: $0, label: ask.options[$0], last: $0 == ask.options.count - 1) }
                     }
                     .padding(.horizontal, 5.s).padding(.bottom, 4.5.s)
                 }
@@ -341,14 +372,15 @@ let tempDir: String = {
 }()
 var waitingFile: String?
 
-/// Popups on screen or queued behind the one showing, across all sessions. Files of dead processes are swept.
+/// Answers owed across all sessions: each popup on screen or queued counts the questions it still holds,
+/// which is what its file says. Files of dead processes are swept.
 func pendingCount() -> Int {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: tempDir)) ?? []
-    return names.filter { name in
-        guard name.hasPrefix("superpopup.waiting."), let pid = pid_t(name.dropFirst(19)) else { return false }
-        if kill(pid, 0) == 0 { return true }
-        unlink(tempDir + name); return false
-    }.count
+    return names.reduce(0) { sum, name in
+        guard name.hasPrefix("superpopup.waiting."), let pid = pid_t(name.dropFirst(19)) else { return sum }
+        guard kill(pid, 0) == 0 else { unlink(tempDir + name); return sum }
+        return sum + max(1, Int((try? String(contentsOfFile: tempDir + name, encoding: .utf8)) ?? "") ?? 1)
+    }
 }
 
 #if TESTING
@@ -396,7 +428,7 @@ func show(_ popup: Popup) {
     // Queue: one popup on screen at a time. The system drops the lock if a process dies.
     let lock = open(tempDir + "superpopup.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
     waitingFile = tempDir + "superpopup.waiting.\(getpid())"
-    FileManager.default.createFile(atPath: waitingFile!, contents: nil)
+    FileManager.default.createFile(atPath: waitingFile!, contents: Data("\(popup.asks.count)".utf8))
     atexit { if let f = waitingFile { unlink(f) } }
     Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { timer in
         // Never open under someone's fingers: wait for a pause in typing.
@@ -496,6 +528,7 @@ enum Script {
             let p = step.split(separator: " ", maxSplits: 1).map(String.init)
             switch p.first {
             case "wait": at += Double(p[1])!
+            case "count": DispatchQueue.main.asyncAfter(deadline: .now() + at) { FileHandle.standardError.write(Data("count=\(Waiting.shared.count)\n".utf8)) }
             // Without the keyboard (SUPERPOPUP_NOKEY) the text is set, not typed: whoever is typing elsewhere keeps their keys.
             case "type": for c in p[1] { if quiet { DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.text.append(c) } } else { key(String(c), 0) }; at += 0.06 }
             case "return": if quiet { DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.send() } } else { key("\r", 36) }; at += 0.3
@@ -528,7 +561,7 @@ enum Script {
                 DispatchQueue.main.asyncAfter(deadline: .now() + at) {
                     testNotch?.set(minimized: m)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                        FileHandle.standardError.write(Data("\(p[0]) key=\(panel.isKeyWindow) frame=\(Int(panel.frame.width))x\(Int(panel.frame.height)) pending=\(testNotch?.pending ?? -1)\n".utf8))
+                        FileHandle.standardError.write(Data("\(p[0]) key=\(panel.isKeyWindow) frame=\(Int(panel.frame.width))x\(Int(panel.frame.height)) pending=\(Waiting.shared.count)\n".utf8))
                     }
                 }
                 at += 0.9

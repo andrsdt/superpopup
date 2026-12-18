@@ -6,7 +6,7 @@ import AppKit
 
 /// Which look a new popup opens in: the last one used, unless SUPERPOPUP_STYLE says card or notch.
 var prefersNotch: Bool { (env["SUPERPOPUP_STYLE"] ?? store.string(forKey: "mode") ?? "notch") == "notch" }
-private let accent = Color(0xf0875e)            // the logo's orange
+let accent = Color(0xf0875e)            // the logo's orange
 private let islandWidth: CGFloat = 440
 private let windowSize = NSSize(width: 540, height: 560)   // room for the open island and its shadow
 private let earWidth: CGFloat = 46                          // minimized: what shows either side of the notch
@@ -14,12 +14,8 @@ private let earWidth: CGFloat = 46                          // minimized: what s
 /// Minimized or open, shared by the view and the window. Minimized sticks across popups until one is opened again.
 final class NotchState: ObservableObject {
     @Published var minimized = store.bool(forKey: "notch.minimized")
-    @Published var pending = max(1, pendingCount())
     @Published var leaving = false
     var onChange: (Bool) -> Void = { _ in }
-    init() {
-        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.pending = max(1, pendingCount()) }
-    }
     func set(minimized m: Bool) {
         guard m != minimized else { return }
         withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) { minimized = m }
@@ -77,6 +73,7 @@ struct Pane<S: Shape>: ViewModifier {
 struct NotchOption: View {
     @ObservedObject var popup: Popup
     let i: Int
+    let label: String   // its own copy: a row on its way out outlives its question, and the next may have fewer options
     var stretch = false   // in a two-column row: as tall as its neighbour
     @State private var hover = false
     var body: some View {
@@ -85,7 +82,7 @@ struct NotchOption: View {
             HStack(spacing: 9) {
                 Text("\(i + 1)").font(.system(size: 10, weight: .semibold, design: .rounded)).monospacedDigit()
                     .foregroundStyle(.white.opacity(0.75)).frame(width: 17, height: 17).background(.white.opacity(0.12), in: Circle())
-                Text(popup.ask.options[i]).font(.system(size: 12)).foregroundStyle(.white.opacity(0.94))
+                Text(label).font(.system(size: 12)).foregroundStyle(.white.opacity(0.94))
                     .multilineTextAlignment(.leading).lineLimit(2)
                 Spacer(minLength: 0)
                 if popup.ask.multi {
@@ -98,27 +95,20 @@ struct NotchOption: View {
         }
         .buttonStyle(.plain).onHover { hover = $0 }
         .help(i < popup.ask.tips.count ? popup.ask.tips[i] : "")
-        .accessibilityLabel("\(i + 1), \(popup.ask.options[i])").accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityLabel("\(i + 1), \(label)").accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
 /// Minimized: the logo left of the notch, a pulsing orange dot and how many are waiting on the right.
 struct Ears: View {
-    @ObservedObject var state: NotchState
     let notch: NotchGeometry
     var body: some View {
         HStack(spacing: 0) {
             Logo()
             Spacer(minLength: notch.size.width)
-            HStack(spacing: 5) {
-                Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(accent).symbolEffect(.pulse)
-                Text("\(state.pending)").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
-                    .foregroundStyle(.white).contentTransition(.numericText())
-            }
+            Count(pulse: true)
         }
         .padding(.horizontal, 14).frame(width: notch.size.width + 2 * earWidth, height: notch.size.height)
-        .animation(.smooth, value: state.pending)
-        .accessibilityElement(children: .combine).accessibilityLabel("\(state.pending) waiting on you")
     }
 }
 
@@ -128,7 +118,7 @@ struct NotchBar: View {
     @ObservedObject var state: NotchState
     let notch: NotchGeometry
     var body: some View {
-        Ears(state: state, notch: notch)
+        Ears(notch: notch)
             .background(.black).clipShape(NotchShape(top: 6, bottom: 12))
             .contentShape(Rectangle()).onTapGesture { state.set(minimized: false) }
             .help("Claude Code is waiting on you. Click to open.")
@@ -140,6 +130,7 @@ struct NotchBar: View {
 struct NotchView: View {
     @ObservedObject var popup: Popup
     @ObservedObject var state: NotchState
+    @ObservedObject private var waiting = Waiting.shared
     let notch: NotchGeometry
     let maxContent: CGFloat
     var onDetach: () -> Void = {}
@@ -155,7 +146,7 @@ struct NotchView: View {
             .fixedSize(horizontal: false, vertical: true)
             .opacity(expanded ? 1 : 0).blur(radius: expanded ? 0 : 10).scaleEffect(expanded ? 1 : 0.86, anchor: .top)
             .allowsHitTesting(expanded)
-            .overlay(alignment: .top) { Ears(state: state, notch: notch).opacity(compact ? 1 : 0).blur(radius: compact ? 0 : 6) }
+            .overlay(alignment: .top) { Ears(notch: notch).opacity(compact ? 1 : 0).blur(radius: compact ? 0 : 6) }
             .frame(width: expanded ? islandWidth : compact ? notch.size.width + 2 * earWidth : notch.size.width,
                    height: expanded ? nil : notch.size.height, alignment: .top)
             .background(.black)
@@ -248,13 +239,13 @@ struct NotchView: View {
                             Grid(horizontalSpacing: 4, verticalSpacing: 3) {
                                 ForEach(Array(stride(from: 0, to: ask.options.count, by: 2)), id: \.self) { k in
                                     GridRow {
-                                        NotchOption(popup: popup, i: k, stretch: true)
-                                        if k + 1 < ask.options.count { NotchOption(popup: popup, i: k + 1, stretch: true) } else { Color.clear }
+                                        NotchOption(popup: popup, i: k, label: ask.options[k], stretch: true)
+                                        if k + 1 < ask.options.count { NotchOption(popup: popup, i: k + 1, label: ask.options[k + 1], stretch: true) } else { Color.clear }
                                     }
                                 }
                             }
                         } else {
-                            VStack(spacing: 3) { ForEach(ask.options.indices, id: \.self) { NotchOption(popup: popup, i: $0) } }
+                            VStack(spacing: 3) { ForEach(ask.options.indices, id: \.self) { NotchOption(popup: popup, i: $0, label: ask.options[$0]) } }
                         }
                     }
                     if ask.canReply { reply }
@@ -273,6 +264,8 @@ struct NotchView: View {
                 .textFieldStyle(.plain).font(.system(size: 12)).lineLimit(1...3).focused($focused)
                 .disabled(state.leaving)   // folded in the notch it is out of play: made ahead, it would take the keyboard from the card
                 .padding(.vertical, 3)
+            // Not in the bar above: beside the notch there is no room, and the branch would slide under it.
+            if waiting.count > 1 { Count().frame(height: 20).padding(.trailing, 3) }
             Button { popup.send() } label: {
                 Image(systemName: "arrow.up").font(.system(size: 10, weight: .bold))
                     .foregroundStyle(ready ? .white : .white.opacity(0.3))
