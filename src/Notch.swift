@@ -393,7 +393,7 @@ final class Presenter {
         card.ignoresMouseEvents = true
         let n = notch ?? makeNotch(folded: true)   // made ahead, unless the click came at once
         notch = n
-        save("notch.minimized", nil)
+        save("notch.minimized", nil)       // docking opens it; an island made folded already has the flag off in memory
         n.panel.alphaValue = 1; n.show()   // in the notch, not open yet
         card.level = overMenuBar; card.orderFrontRegardless()   // over the menu bar on its way up; the island is above it
         let far = hypot(card.frame.midX - n.panel.frame.midX, card.frame.maxY - n.panel.frame.maxY)
