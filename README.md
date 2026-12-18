@@ -11,7 +11,7 @@
 [![Dependencies: 0](https://img.shields.io/badge/dependencies-0-3fb950)](src)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-<img src="assets/demo.gif" width="800" alt="A popup asks a question, requests a permission and reports a finished task. Each answer lands in the Claude Code session behind it.">
+<img src="assets/demo.gif" width="800" alt="A floating popup asks a question. One click sends it into the notch, where it is answered. It comes back out of the notch to request a permission and to report a finished task. Each answer lands in the Claude Code session behind it.">
 
 </div>
 

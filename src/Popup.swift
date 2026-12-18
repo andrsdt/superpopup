@@ -2,6 +2,8 @@ import SwiftUI
 import AppKit
 
 let closeNote = Notification.Name("dev.superpopup.close")
+/// What the process exits with once the popup has closed. 2 wakes the session (Stop hook).
+var exitCode: Int32 = 0
 
 extension Color {
     init(_ hex: UInt32) {
@@ -20,6 +22,9 @@ final class Popup: ObservableObject {
     @Published var text = ""
     @Published var toggled: Set<Int> = []
     @Published var live = false          // clicks and keys count only after a short grace period
+    @Published var closing = false       // answered or dismissed: the window plays its way out
+    var holdLayout = false               // on its way to or from the notch: the window is not fitted to the card then
+    var closeDelay: TimeInterval = 0
     private var replies: [Reply] = []
 
     init(asks: [Ask], cwd: String, session: String, transcript: String? = nil, watch: TranscriptWatch? = nil,
@@ -36,12 +41,27 @@ final class Popup: ObservableObject {
         if ask.multi { toggled.formSymmetricDifference([i]) } else { finish(.picked([i])) }
     }
     func send() { if live, let r = pending { finish(r) } }
-    func dismiss() { if live { exit(0) } }   // no output: Claude Code shows its normal prompt
+    func dismiss() { if live { close() } }
+    /// Opens a link in the browser. A note has nothing else to answer, so opening its link closes it.
+    /// That is a dismissal on purpose, not a reply: the session stays idle, because he went to the link instead.
+    func open(_ link: Link) {
+        NSWorkspace.shared.open(link.url)
+        if ask.options.isEmpty && !ask.isPermission && asks.count == 1 { dismiss() }
+    }
+
+    /// The queue lock is held until the process exits, on purpose: the next popup comes once this one has left the screen.
+    func close() {
+        guard !closing else { return }
+        closing = true; live = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + closeDelay) { exit(exitCode) }
+    }
 
     private func finish(_ r: Reply) {
         replies.append(r)
-        if replies.count == asks.count { onAnswer(replies); exit(0) }
+        if replies.count == asks.count { onAnswer(replies); return close() }
         text = ""; toggled = []; index += 1
+        if let f = waitingFile { try? "\(asks.count - index)".write(toFile: f, atomically: false, encoding: .utf8) }
+        Waiting.shared.refresh()
     }
 
     lazy var header: String = {
@@ -62,14 +82,16 @@ final class Popup: ObservableObject {
 let popupScale: CGFloat = 1.2
 extension Double { var s: CGFloat { CGFloat(self) * popupScale } }
 extension Int { var s: CGFloat { CGFloat(self) * popupScale } }
-/// The desktop behind the window, blurred.
+/// The desktop behind the window, blurred. It knows its block's corners, for the flight to the notch (Presenter.fly).
+final class GlassView: NSVisualEffectView { var radius: CGFloat = 0 }
 struct Glass: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let v = NSVisualEffectView()
-        v.material = .hudWindow; v.blendingMode = .behindWindow; v.state = .active
+    var radius: CGFloat
+    func makeNSView(context: Context) -> GlassView {
+        let v = GlassView()
+        v.material = .hudWindow; v.blendingMode = .behindWindow; v.state = .active; v.radius = radius
         return v
     }
-    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
+    func updateNSView(_ v: GlassView, context: Context) { v.radius = radius }
 }
 
 /// Everything around a rounded rectangle, for drawing a shadow outside it only.
@@ -92,7 +114,7 @@ struct Block: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content.background(fill.opacity(tint), in: shape)
-            .background(Glass().clipShape(shape))
+            .background(Glass(radius: radius).clipShape(shape))
             .overlay(shape.inset(by: 1).stroke(.white.opacity(rim ? 0.13 : 0), lineWidth: 0.5))
             .overlay(shape.strokeBorder(Color(0x161615).opacity(rim ? 1 : 0), lineWidth: 0.75))
             .clipShape(shape)
@@ -110,6 +132,30 @@ struct Keycap: View {
     }
 }
 
+/// Answers still owed across every session, this one included.
+final class Waiting: ObservableObject {
+    static let shared = Waiting()
+    @Published var count = max(1, pendingCount())
+    init() { Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() } }
+    func refresh() { count = max(1, pendingCount()) }
+}
+
+/// The orange dot and that number: on the minimized notch, and on an open popup while more than one is owed.
+struct Count: View {
+    @ObservedObject private var waiting = Waiting.shared
+    var pulse = false, k: CGFloat = 1
+    var body: some View {
+        HStack(spacing: 5 * k) {
+            Image(systemName: "circle.fill").font(.system(size: 7 * k)).foregroundStyle(accent).symbolEffect(.pulse, isActive: pulse)
+            Text("\(waiting.count)").font(.system(size: 12 * k, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(.white).contentTransition(.numericText())
+        }
+        .animation(.smooth, value: waiting.count)
+        .accessibilityElement(children: .combine).accessibilityLabel("\(waiting.count) waiting on you")
+        .help("Answers waiting on you, this one included")
+    }
+}
+
 struct Logo: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 3.5.s, style: .continuous).fill(Color(0xd07a5b)).frame(width: 14.s, height: 14.s)
@@ -120,6 +166,7 @@ struct Logo: View {
 struct OptionRow: View {
     @ObservedObject var popup: Popup
     let i: Int
+    let label: String   // its own copy: a row on its way out outlives its question, and the next may have fewer options
     let last: Bool
     @State private var hover = false
     var body: some View {
@@ -127,7 +174,7 @@ struct OptionRow: View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: 6.s, bottomLeadingRadius: last ? 13.s : 6.s, bottomTrailingRadius: last ? 13.s : 6.s, topTrailingRadius: 6.s, style: .continuous)
         Button { popup.click(i) } label: {
             HStack(spacing: 8.s) {
-                Text(popup.ask.options[i]).font(.system(size: 10.s)).tracking((-0.03).s).foregroundStyle(Color(on ? 0xffffff : 0xcacac9))
+                Text(label).font(.system(size: 10.s)).tracking((-0.03).s).foregroundStyle(Color(on ? 0xffffff : 0xcacac9))
                     .lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 if on { Image(systemName: "checkmark").font(.system(size: 9.s, weight: .bold)).foregroundStyle(Color(0xf9ae66)) }
@@ -138,7 +185,7 @@ struct OptionRow: View {
         }
         .buttonStyle(.plain).onHover { hover = $0 }
         .help(i < popup.ask.tips.count ? popup.ask.tips[i] : "")
-        .accessibilityLabel("\(i + 1), \(popup.ask.options[i])").accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityLabel("\(i + 1), \(label)").accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -169,18 +216,33 @@ struct CodeBlock: View {
 
 struct PopupView: View {
     @ObservedObject var popup: Popup
+    var onDock: (() -> Void)? = nil
     @FocusState private var focused: Bool
     @State private var contentHeight: CGFloat = 0
+    @ObservedObject private var waiting = Waiting.shared
     let maxContent: CGFloat
 
     var body: some View {
         let ask = popup.ask
         VStack(alignment: .leading, spacing: 7.s) {
-            HStack(spacing: 8.s) {
-                Logo()
-                Text(popup.header).font(.system(size: 9.5.s, weight: .semibold)).foregroundStyle(Color(0xeeeeee)).lineLimit(1)
+            HStack(spacing: 6.s) {
+                HStack(spacing: 8.s) {
+                    Logo()
+                    Text(popup.header).font(.system(size: 9.5.s, weight: .semibold)).foregroundStyle(Color(0xeeeeee)).lineLimit(1)
+                }
+                .padding(.leading, 10.s).padding(.trailing, 9.5.s).frame(height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 13.s))
+                Spacer(minLength: 0)
+                if waiting.count > 1 {
+                    Count(k: 0.8.s).padding(.horizontal, 10.s).frame(height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 14.25.s))
+                }
+                if let onDock {
+                    Button(action: onDock) {
+                        Image(systemName: "menubar.rectangle").font(.system(size: 10.s, weight: .medium)).foregroundStyle(Color(0xdededd))
+                            .frame(width: 28.5.s, height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 14.25.s))
+                    }
+                    .buttonStyle(.plain).focusEffectDisabled().help("Move to the notch").accessibilityLabel("Move to the notch")
+                }
             }
-            .padding(.leading, 10.s).padding(.trailing, 9.5.s).frame(height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 13.s))
 
             VStack(spacing: 0.s) {
                 ScrollView {
@@ -188,6 +250,18 @@ struct PopupView: View {
                         if !ask.title.isEmpty { Text(ask.title).font(.system(size: 11.5.s, weight: .semibold)) }
                         if !ask.body.isEmpty { Text(ask.body).font(.system(size: 11.5.s)).tracking((-0.05).s).lineSpacing((0.5).s).textSelection(.enabled) }
                         if !ask.code.isEmpty { CodeBlock(code: ask.code, isShell: ask.title == "Bash command").padding(.trailing, 14.s) }
+                        if !ask.links.isEmpty {
+                            HStack(spacing: 5.s) {
+                                ForEach(ask.links, id: \.url) { l in
+                                    Button { popup.open(l) } label: {
+                                        Label(l.label, systemImage: "arrow.up.right").font(.system(size: 10.s, weight: .medium)).lineLimit(1)
+                                            .padding(.horizontal, 9.s).frame(height: 21.s).background(.white.opacity(0.1), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain).focusEffectDisabled().help(l.url.absoluteString)
+                                }
+                            }
+                            .padding(.top, 2.s)
+                        }
                     }
                     .foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 13.5.s).padding(.top, 14.s).padding(.bottom, (ask.options.isEmpty ? 28.5 : ask.code.isEmpty ? 14 : 12).s)
@@ -197,7 +271,7 @@ struct PopupView: View {
                 .scrollIndicators(contentHeight <= maxContent ? .never : .automatic)
                 if !ask.options.isEmpty {
                     VStack(spacing: 2.s) {
-                        ForEach(ask.options.indices, id: \.self) { OptionRow(popup: popup, i: $0, last: $0 == ask.options.count - 1) }
+                        ForEach(ask.options.indices, id: \.self) { OptionRow(popup: popup, i: $0, label: ask.options[$0], last: $0 == ask.options.count - 1) }
                     }
                     .padding(.horizontal, 5.s).padding(.bottom, 4.5.s)
                 }
@@ -226,8 +300,13 @@ struct PopupView: View {
             }
             .frame(height: 104.s).modifier(Block(fill: Color(0x191818), radius: 18.s, rim: false, tint: 0.74))
         }
-        .frame(width: 359.5.s).padding(shadowPad).fixedSize().environment(\.colorScheme, .dark)
+        .frame(width: 359.5.s)
+        .padding(shadowPad).fixedSize().environment(\.colorScheme, .dark)
         .onAppear { focused = true }.onChange(of: popup.index) { focused = true }
+        // On appear the window is not key yet, and the focus does not always stick: ask again once it is.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
+            if ($0.object as? Panel)?.fixed == false { focused = true }   // the card's window, not the island's
+        }
     }
 
     private var placeholder: String {
@@ -241,14 +320,25 @@ struct PopupView: View {
 
 final class Panel: NSPanel {
     var popup: Popup!
+    var fixed = false   // the notch window: never dragged, and allowed over the menu bar
+    var overMenuBar = false   // the card: its shadow's margin may reach over the menu bar, and it may stretch up to the notch
+    weak var host: NSView?    // the card's view: a window stretched for the flight to the notch is larger than it
+    var fit: () -> Void = {}
+    var stretch: (NSRect) -> Void = { _ in }   // take this frame, the card staying where it is on screen; fit() undoes it
+    var pin: (NSScreen) -> Void = { _ in }     // hang from the top centre of this screen again, until dragged
+    #if TESTING
+    override var canBecomeKey: Bool { env["SUPERPOPUP_NOKEY"] == nil }   // a recording never takes the keyboard from whoever is typing
+    #else
     override var canBecomeKey: Bool { true }
+    #endif
+    override func constrainFrameRect(_ r: NSRect, to s: NSScreen?) -> NSRect { fixed || overMenuBar ? r : super.constrainFrameRect(r, to: s) }
     private var press: NSPoint?, pressOrigin = NSPoint.zero, moving = false
 
     override func sendEvent(_ e: NSEvent) {
         // Drag from anywhere but the reply field to move the popup. Once it moves, the press never
         // becomes a click: dragging off an option must not pick it.
         let at = convertPoint(toScreen: e.locationInWindow)
-        switch e.type {
+        switch fixed ? .appKitDefined : e.type {
         case .leftMouseDown:
             let hit = contentView?.hitTest(contentView?.convert(e.locationInWindow, from: nil) ?? .zero)
             press = hit is NSText || hit is NSTextField ? nil : at
@@ -277,9 +367,37 @@ final class Panel: NSPanel {
     }
 }
 
+let tempDir: String = {
+    var dir = [CChar](repeating: 0, count: Int(PATH_MAX))
+    confstr(_CS_DARWIN_USER_TEMP_DIR, &dir, dir.count)
+    return String(cString: dir)
+}()
+var waitingFile: String?
+
+/// Answers owed across all sessions: each popup on screen or queued counts the questions it still holds,
+/// which is what its file says. Files of dead processes are swept.
+func pendingCount() -> Int {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: tempDir)) ?? []
+    return names.reduce(0) { sum, name in
+        guard name.hasPrefix("superpopup.waiting."), let pid = pid_t(name.dropFirst(19)) else { return sum }   // 19: the prefix's length
+        guard kill(pid, 0) == 0 else { unlink(tempDir + name); return sum }
+        return sum + max(1, Int((try? String(contentsOfFile: tempDir + name, encoding: .utf8)) ?? "") ?? 1)
+    }
+}
+
+#if TESTING
+private var marker: NSWindow?   // a recorder finds a process by its windows: this one is there before the popup's turn comes
+#endif
+
 func show(_ popup: Popup) {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    #if TESTING
+    if env["SUPERPOPUP_NOKEY"] != nil {
+        marker = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1, height: 1), styleMask: .borderless, backing: .buffered, defer: false)
+        marker!.isOpaque = false; marker!.backgroundColor = .clear; marker!.ignoresMouseEvents = true; marker!.orderFrontRegardless()
+    }
+    #endif
     // Without an Edit menu, paste and friends do nothing in the reply field.
     let menu = NSMenu(), item = NSMenuItem(), edit = NSMenu(title: "Edit")
     for (t, a, k) in [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
@@ -289,7 +407,8 @@ func show(_ popup: Popup) {
 
     // A new prompt in that session, or the session ending, makes this popup moot. Works while queued too.
     if !popup.session.isEmpty {
-        DistributedNotificationCenter.default().addObserver(forName: closeNote, object: popup.session, queue: .main) { _ in exit(0) }
+        // exitCode, not 0: a reply already given must still wake the session if this lands while the popup is closing.
+        DistributedNotificationCenter.default().addObserver(forName: closeNote, object: popup.session, queue: .main) { _ in exit(exitCode) }
     }
     var offset: UInt64 = 0
     if let t = popup.transcript, let h = FileHandle(forReadingAtPath: t) {
@@ -310,27 +429,30 @@ func show(_ popup: Popup) {
     }
 
     // Queue: one popup on screen at a time. The system drops the lock if a process dies.
-    var dir = [CChar](repeating: 0, count: Int(PATH_MAX))
-    confstr(_CS_DARWIN_USER_TEMP_DIR, &dir, dir.count)
-    let lock = open(String(cString: dir) + "superpopup.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-    var panel: Panel?
+    let lock = open(tempDir + "superpopup.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    waitingFile = tempDir + "superpopup.waiting.\(getpid())"
+    FileManager.default.createFile(atPath: waitingFile!, contents: Data("\(popup.asks.count)".utf8))
+    atexit { if let f = waitingFile { unlink(f) } }
     Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { timer in
         // Never open under someone's fingers: wait for a pause in typing.
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
         guard idle > 0.8, lock < 0 || flock(lock, LOCK_EX | LOCK_NB) == 0 else { return }
         timer.invalidate()
-        panel = present(popup)
+        presenter = Presenter(popup); presenter!.start()
     }
-    withExtendedLifetime(panel) { app.run() }
+    app.run()
 }
 
-private func present(_ popup: Popup) -> Panel {
+func present(_ popup: Popup, appear: Bool = true, top: NSScreen? = nil, onDock: (() -> Void)? = nil) -> Panel {
     let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     panel.popup = popup
     let screen = NSScreen.main ?? NSScreen.screens[0]
-    let host = NSHostingView(rootView: PopupView(popup: popup, maxContent: screen.visibleFrame.height * 0.45))
+    let host = NSHostingView(rootView: PopupView(popup: popup, onDock: onDock, maxContent: screen.visibleFrame.height * 0.45))
     host.sizingOptions = [.intrinsicContentSize]
-    panel.contentView = host
+    // The card's view in a plain one: on the way to the notch a pane of glass goes under it (see Presenter.fly).
+    let container = NSView(); container.wantsLayer = true
+    container.addSubview(host)
+    panel.contentView = container; panel.overMenuBar = true; panel.host = host
     panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false   // the blocks draw their own
     panel.level = .floating; panel.hidesOnDeactivate = false; panel.isMovableByWindowBackground = true
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -342,30 +464,43 @@ private func present(_ popup: Popup) -> Panel {
        NSScreen.screens.contains(where: { $0.visibleFrame.insetBy(dx: -1, dy: -1).contains(NSRect(x: s[0], y: s[1], width: 360 * popupScale, height: 250)) }) {
         origin = NSPoint(x: s[0], y: s[1])
     }
-    var resizing = false
-    func fit() {
+    var resizing = false, stretched = false
+    var pinned = top   // detached from the notch: hangs from the top centre and grows down, until dragged
+    func target() -> NSRect {
         let size = host.fittingSize
-        guard size.height > 0, size != panel.frame.size else { return }
-        resizing = true
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        if let vf = pinned?.visibleFrame { origin = NSPoint(x: vf.midX - size.width / 2, y: vf.maxY + shadowPad - 12 - size.height) }
+        return NSRect(origin: origin, size: size)
+    }
+    func fit() {
+        let f = target()
+        guard f.height > 0, f != panel.frame else { return }
+        resizing = true; stretched = false
+        host.frame = NSRect(origin: .zero, size: f.size)
+        panel.setFrame(f, display: true)
         panel.invalidateShadow()
         resizing = false
     }
+    panel.fit = fit
+    panel.pin = { pinned = $0 }
+    panel.stretch = { f in
+        stretched = true
+        host.setFrameOrigin(NSPoint(x: panel.frame.minX - f.minX, y: panel.frame.minY - f.minY))
+        panel.setFrame(f, display: true)
+    }
     host.postsFrameChangedNotifications = true
-    Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in fit() }   // follows text and question changes
+    Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in if !popup.holdLayout && panel.isVisible { fit() } }   // follows text and question changes; not once docked
     NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { _ in
-        guard !resizing, panel.frame.origin != origin else { return }
+        guard !resizing, !stretched, panel.frame.origin != origin else { return }
+        pinned = nil
         origin = panel.frame.origin
         save("origin", [origin.x, origin.y])
     }
     host.layoutSubtreeIfNeeded(); fit()
+    guard appear else { return panel }   // the presenter brings it in after a morph
     panel.alphaValue = 0
     panel.makeKeyAndOrderFront(nil)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { fit(); panel.alphaValue = 1 }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { popup.live = true }
-    #if TESTING
-    Script.run(panel, popup)
-    #endif
     return panel
 }
 
@@ -377,14 +512,18 @@ func popupRow(_ panel: NSWindow, _ n: Int) -> NSPoint {
     return NSPoint(x: shadowPad + 120, y: shadowPad + base + row * CGFloat(3 - n))
 }
 
+var testNotch: NotchState?
+
 /// Test builds only: SUPERPOPUP_KEYS="wait 1;type hello;return" drives the real window from inside.
 enum Script {
-    static func run(_ panel: Panel, _ popup: Popup) {
+    static func run(_ panelOf: @escaping () -> Panel, _ popup: Popup) {
+        var panel: Panel { panelOf() }
         guard let script = env["SUPERPOPUP_KEYS"] else { return }
+        let quiet = env["SUPERPOPUP_NOKEY"] != nil
         var at = 0.8
         func key(_ chars: String, _ code: UInt16) {
             DispatchQueue.main.asyncAfter(deadline: .now() + at) {
-                FileHandle.standardError.write(Data("key=\(panel.isKeyWindow) \(chars.debugDescription)\n".utf8))
+                FileHandle.standardError.write(Data("key=\(panel.isKeyWindow) live=\(popup.live) fr=\(panel.firstResponder.map { "\(type(of: $0))" } ?? "nil") \(chars.debugDescription)\n".utf8))
                 NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!)
             }
         }
@@ -392,9 +531,11 @@ enum Script {
             let p = step.split(separator: " ", maxSplits: 1).map(String.init)
             switch p.first {
             case "wait": at += Double(p[1])!
-            case "type": for c in p[1] { key(String(c), 0); at += 0.06 }
-            case "return": key("\r", 36); at += 0.3
-            case "esc": key("\u{1b}", 53); at += 0.3
+            case "count": DispatchQueue.main.asyncAfter(deadline: .now() + at) { FileHandle.standardError.write(Data("count=\(Waiting.shared.count)\n".utf8)) }
+            // Without the keyboard (SUPERPOPUP_NOKEY) the text is set, not typed: whoever is typing elsewhere keeps their keys.
+            case "type": for c in p[1] { if quiet { DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.text.append(c) } } else { key(String(c), 0) }; at += 0.06 }
+            case "return": if quiet { DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.send() } } else { key("\r", 36) }; at += 0.3
+            case "esc": if quiet { DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.dismiss() } } else { key("\u{1b}", 53) }; at += 0.3
             case "drag":   // drag DX DY: press on the header, move, release
                 let d = p[1].split(separator: " ").compactMap { Double($0) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + at) {
@@ -410,6 +551,23 @@ enum Script {
                     FileHandle.standardError.write(Data("moved=\(panel.frame.origin.x - before.x),\(panel.frame.origin.y - before.y)\n".utf8))
                 }
                 at += 0.5
+            case "dock", "detach":
+                DispatchQueue.main.asyncAfter(deadline: .now() + at) {
+                    if p[0] == "dock" { presenter?.toNotch() } else { presenter?.toCard() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        FileHandle.standardError.write(Data("\(p[0]) notch=\(presenter?.inNotch ?? false) key=\(panel.isKeyWindow) app=\(NSApp.isActive) keywin=\(NSApp.keyWindow.map { "\($0.frame.size)" } ?? "none") visible=\(panel.isVisible) windows=\(NSApp.windows.filter(\.isVisible).count)\n".utf8))
+                    }
+                }
+                at += 1.5
+            case "minimize", "expand":
+                let m = p[0] == "minimize"
+                DispatchQueue.main.asyncAfter(deadline: .now() + at) {
+                    testNotch?.set(minimized: m)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        FileHandle.standardError.write(Data("\(p[0]) key=\(panel.isKeyWindow) frame=\(Int(panel.frame.width))x\(Int(panel.frame.height)) pending=\(Waiting.shared.count)\n".utf8))
+                    }
+                }
+                at += 0.9
             case "click": let i = Int(p[1])! - 1; DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.click(i) }; at += 0.3
             default: break
             }

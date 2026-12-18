@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Superpopup: answer Claude Code from a popup</title>
-<meta name="description" content="A native macOS popup when Claude Code needs you. Read one line, answer, get back to work.">
+<meta name="description" content="A native macOS popup that drops out of the notch when Claude Code needs you. Read one line, answer, get back to work.">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -39,7 +39,7 @@
   .gh:hover { opacity: 1; background: rgba(255, 255, 255, .14); }
   .gh svg { width: 26px; height: 26px; }
 
-  .hero { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 64px; align-items: center; padding-block: 56px 96px; }
+  .hero { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 64px; align-items: start; padding-block: 56px 96px; }
   .hero > * { min-width: 0; }
   h1 { font-size: clamp(46px, 6.6vw, 86px); line-height: 0.98; letter-spacing: -0.04em; font-weight: 700; margin: 0 0 28px; }
   .lede { font-size: 21px; font-weight: 500; max-width: 30em; margin: 0 0 36px; color: var(--soft); }
@@ -52,12 +52,78 @@
   .after { font-size: 15px; margin: 14px 0 0 4px; color: var(--soft); }
 
   /* The popup, as Superpopup draws it */
-  .stage { position: relative; width: 100%; max-width: 380px; }
-  .popup { width: min(380px, 100%); display: flex; flex-direction: column; gap: 8px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; color: #fff; }
-  .popup > * { border: 1px solid #161615; box-shadow: inset 0 0 0 .5px rgba(255,255,255,.13), 0 0 24px rgba(0,0,0,.32);
+  .stage { position: relative; width: 100%; max-width: 420px; margin-top: 10px; }
+
+  /* The middle of the top of a Mac screen: its edge, the menu bar and the notch. The popup hangs from the notch, or floats under it. */
+  .mac { --bez: 7px; --nw: 124px; --nh: 28px; --ear: 40px; --iw: calc(100cqw - 42px);
+    position: relative; height: var(--mh, 280px); transition: height .35s cubic-bezier(.25, .9, .3, 1); container-type: inline-size;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; color: #fff; }
+  .mac::before { content: ""; position: absolute; top: 0; inset-inline: -24px; height: calc(var(--bez) + var(--nh)); pointer-events: none;
+    background: linear-gradient(#000 var(--bez), rgba(255,255,255,.2) var(--bez));
+    -webkit-mask: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); mask: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); }
+
+  /* In the notch: an island that grows out of it, as Superpopup draws it */
+  .isl { position: absolute; z-index: 2; top: calc(var(--bez) - 1px); left: 50%; translate: -50% 0; width: var(--iw); height: var(--h, 220px);
+    transition: width var(--t, .5s) var(--e, ease), height var(--t, .5s) var(--e, ease); }
+  .mac.min .isl { width: calc(var(--nw) + 2 * var(--ear)); height: var(--nh); }
+  .mac.fold .isl { width: var(--nw); height: var(--nh); }
+  .isl::before, .isl::after { content: ""; position: absolute; top: 1px; width: 10px; height: 10px; }   /* where it meets the screen edge */
+  .isl::before { right: 100%; background: radial-gradient(circle at 0 100%, transparent 9.5px, #000 10px); }
+  .isl::after { left: 100%; background: radial-gradient(circle at 100% 100%, transparent 9.5px, #000 10px); }
+  .skin { position: absolute; inset: 0; overflow: hidden; background: #000; border-radius: 0 0 22px 22px; box-shadow: 0 12px 26px rgba(0,0,0,.45);
+    transition: border-radius var(--t, .5s), box-shadow var(--t, .5s); }
+  .mac.min .skin, .mac.fold .skin { border-radius: 0 0 11px 11px; box-shadow: none; }
+  .iin { position: absolute; top: 0; left: 50%; translate: -50% 0; width: var(--iw); padding: 0 22px 13px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+    transform-origin: top; transition: opacity .18s, filter .18s, transform var(--t, .5s) var(--e, ease); }
+  .mac.min .iin, .mac.fold .iin { opacity: 0; filter: blur(10px); transform: scale(.86); }
+  .ihead { display: flex; align-items: center; gap: 7px; height: var(--nh); margin-inline: -10px; font-size: 11.5px; font-weight: 600; }
+  .ihead b, .ihead .br { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: inherit; }
+  .ihead .gap { flex: 1 0 calc(var(--nw) + 4px); }   /* the notch itself: the name on one side, the branch on the other */
+  .ihead .br { font-size: 11px; font-weight: 500; color: rgba(255,255,255,.55); }
+  .logo { flex: none; width: 15px; height: 15px; border-radius: 4px; background: #d07a5b url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15'%3E%3Cg stroke='%23fff' stroke-width='1' stroke-linecap='round'%3E%3Cpath d='M7.5 2.2v10.6M2.2 7.5h10.6M3.75 3.75l7.5 7.5M11.25 3.75l-7.5 7.5'/%3E%3C/g%3E%3C/svg%3E"); }
+  .round { flex: none; appearance: none; border: 0; padding: 0; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center;
+    background: rgba(255,255,255,.12); color: rgba(255,255,255,.7); cursor: pointer; }
+  .round:hover { background: rgba(255,255,255,.22); color: #fff; }
+  .round svg, .dock svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  .ibody { display: grid; gap: 9px; }
+  .ibody p { margin: 0; font-size: 12.5px; line-height: 1.38; color: rgba(255,255,255,.72); }
+  .ibody p b { margin-right: .5em; font-weight: 600; color: #fff; }   /* the title leads the sentence */
+  .ibody p.solo { color: rgba(255,255,255,.95); }
+  .icode { padding: 6px 10px; border-radius: 9px; background: rgba(255,255,255,.07); font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: rgba(255,255,255,.88); }
+  .icode b { color: #f9ae66; font-weight: 400; }
+  .iopts { display: grid; gap: 3px; }
+  .iopts.two { grid-template-columns: 1fr 1fr; column-gap: 4px; }   /* four or more go in two columns, to keep the island short */
+  .iopt { appearance: none; border: 0; display: flex; align-items: center; gap: 9px; padding: 4.5px 10px 4.5px 6px; border-radius: 14px;
+    background: rgba(255,255,255,.08); color: rgba(255,255,255,.94); font: 12px/1.3 system-ui, -apple-system, sans-serif; text-align: left; cursor: pointer; }
+  .iopt:hover { background: rgba(255,255,255,.16); }
+  .num { flex: none; width: 17px; height: 17px; border-radius: 50%; background: rgba(255,255,255,.12); color: rgba(255,255,255,.75); font: 600 10px/17px system-ui, -apple-system, sans-serif; text-align: center; }
+  .ireply { display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 12px; border-radius: 15px; background: rgba(255,255,255,.08); }
+  .ireply input { flex: 1; min-width: 0; padding: 3px 0; background: none; border: 0; outline: none; color: #fff; font: 12px system-ui, -apple-system, sans-serif; }
+  .ireply input::placeholder { color: rgba(255,255,255,.38); }
+  .ireply .round { background: rgba(255,255,255,.1); color: rgba(255,255,255,.3); transition: background .2s, color .2s; }
+  .ireply .round.ready { background: #f0875e; color: #fff; }
+  /* Minimized: the logo on one side of the notch, a dot and how many are waiting on the other */
+  .ears { appearance: none; border: 0; background: none; position: absolute; top: 0; left: 50%; translate: -50% 0; width: calc(var(--nw) + 2 * var(--ear)); height: var(--nh);
+    display: flex; align-items: center; justify-content: space-between; padding: 0 12px; color: #fff; font: 600 12px system-ui, -apple-system, sans-serif; cursor: pointer;
+    opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s; }
+  .ears:focus-visible { outline-offset: -3px; }
+  .mac.min .ears { opacity: 1; visibility: visible; }
+  .ears span { display: flex; align-items: center; gap: 5px; }
+  .ears span::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #f0875e; animation: pulse 1.8s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  /* Detached: the floating card */
+  .popup { position: absolute; z-index: 1; top: calc(var(--bez) + var(--nh) + 14px); left: 50%; translate: -50% 0; width: var(--iw); transform-origin: top;
+    display: flex; flex-direction: column; gap: 8px; }
+  .mac:not(.float) .popup { visibility: hidden; }
+  .popup.fly { transform: translateY(calc(-8px - var(--nh))) scale(.3, .05); }   /* shrunk into the notch, behind it */
+  .top { display: flex; align-items: center; justify-content: space-between; }
+  .dock { appearance: none; padding: 0; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: #dededd; cursor: pointer; }
+  .dock:hover { color: #fff; }
+  .dock svg { width: 13px; height: 13px; }
+  .pill, .dock, .card, .reply { border: 1px solid #161615; box-shadow: inset 0 0 0 .5px rgba(255,255,255,.13), 0 0 24px rgba(0,0,0,.32);
     background: rgba(44,43,42,.93); -webkit-backdrop-filter: blur(24px) saturate(.2) brightness(.7); backdrop-filter: blur(24px) saturate(.2) brightness(.7); }   /* the app's glass */
-  .pill { align-self: flex-start; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px 0 10px; border-radius: 14px; font-size: 11px; font-weight: 600; color: #eee; }
-  .pill i { width: 15px; height: 15px; border-radius: 4px; background: #d07a5b url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15'%3E%3Cg stroke='%23fff' stroke-width='1' stroke-linecap='round'%3E%3Cpath d='M7.5 2.2v10.6M2.2 7.5h10.6M3.75 3.75l7.5 7.5M11.25 3.75l-7.5 7.5'/%3E%3C/g%3E%3C/svg%3E"); }
+  .pill { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px 0 10px; border-radius: 14px; font-size: 11px; font-weight: 600; color: #eee; }
   .card { border-radius: 19px; overflow: hidden; }
   .card .text { padding: 15px 15px 14px; }
   .card h3 { margin: 0 0 7px; font-size: 13px; font-weight: 650; }
@@ -81,13 +147,16 @@
   .bar .send.ready { color: #dededd; }
 
   .log { min-height: 26px; margin: 16px 0 0 4px; font-size: 15px; font-weight: 600; }
-  .log:empty::before { content: "Try it: press 1, 2 or 3, or type an answer."; font-weight: 400; color: var(--soft); }
+  .log:empty::before { content: "Try it: press 1, 2 or 3, type an answer, or detach it."; font-weight: 400; color: var(--soft); }
 
   .popup.gone { animation: sink .225s cubic-bezier(.5, 0, .75, 0) both; pointer-events: none; }
   .popup.enter { animation: rise .5s cubic-bezier(.2, .9, .25, 1.15) both; }
   @keyframes rise { from { opacity: 0; transform: translateY(26px) scale(.97); } }
   @keyframes sink { to { opacity: 0; transform: translateY(26px) scale(.97); } }
-  @media (prefers-reduced-motion: reduce) { .popup.enter { animation: none; } .popup.gone { animation: none; visibility: hidden; } }
+  @media (prefers-reduced-motion: reduce) {
+    .popup.enter { animation: none; } .popup.gone { animation: none; visibility: hidden; }
+    .mac, .isl, .skin, .iin, .ears, .popup { transition: none !important; } .ears span::before { animation: none; }
+  }
 
   .moments { display: grid; grid-template-columns: repeat(3, 1fr); gap: 48px; padding-bottom: 104px; }
   .moments h2 { font-size: 26px; line-height: 1.1; letter-spacing: -0.025em; font-weight: 650; margin: 0 0 12px; }
@@ -110,6 +179,9 @@
   }
   @media (max-width: 440px) {
     .wrap { padding-inline: 20px; }
+    .mac { --nw: 112px; --ear: 34px; }
+    .mac::before { inset-inline: -20px; }
+    .ihead .br { display: none; }
     .lede { font-size: 19px; }
     .band li { grid-template-columns: 1fr; gap: 4px; }
   }
@@ -125,7 +197,7 @@
   <section class="wrap hero">
     <div>
       <h1>Claude Code needs you.</h1>
-      <p class="lede">A small native popup on your Mac for when Claude asks a question, needs a permission or finishes something you were waiting on. Read one line, answer, get back to work.</p>
+      <p class="lede">A small native popup that drops out of your Mac’s notch when Claude asks a question, needs a permission or finishes something you were waiting on. Read one line, answer, get back to work.</p>
       <div class="install">
         <code id="cmd"><span>claude</span> plugin marketplace add andrsdt/superpopup &amp;&amp;<br><span>claude</span> plugin install superpopup@superpopup</code>
         <button class="copy" id="copy" type="button">Copy</button>
@@ -134,15 +206,37 @@
     </div>
 
     <div class="stage">
-      <div class="popup enter" id="popup" role="dialog" aria-label="Superpopup demo">
-        <div class="pill"><i></i><span>acme-shop • fix-checkout</span></div>
-        <div class="card" id="card"></div>
-        <div class="reply">
-          <input id="answer" autocomplete="off" aria-label="Your answer">
-          <div class="bar">
-            <span>Claude Code</span>
-            <button type="button" id="dismiss">Dismiss <span class="key">esc</span></button>
-            <button type="button" id="send" class="send">Send <span class="key">↵</span></button>
+      <div class="mac fold" id="mac">
+        <div class="isl" role="dialog" aria-label="Superpopup demo, in the notch">
+          <div class="skin">
+            <div class="iin" id="iin">
+              <div class="ihead">
+                <i class="logo"></i><b>acme-shop</b><span class="gap"></span><span class="br">fix-checkout</span>
+                <button class="round" type="button" id="detach" title="Detach into a floating window" aria-label="Detach into a floating window"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="1.3" y="2.2" width="9.4" height="7.6" rx="1.8"/><path d="M1.6 4.9h8.8"/></svg></button>
+                <button class="round" type="button" id="minimize" title="Minimize to the notch" aria-label="Minimize to the notch"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 7.6 6 4.2l3.4 3.4"/></svg></button>
+              </div>
+              <div class="ibody" id="ibody"></div>
+              <div class="ireply">
+                <input id="ianswer" autocomplete="off" aria-label="Your answer">
+                <button class="round" type="button" id="isend" aria-label="Send"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 9.6V2.6M3 5.4l3-3 3 3"/></svg></button>
+              </div>
+            </div>
+            <button class="ears" type="button" id="ears" title="Claude Code is waiting on you. Click to open." aria-label="1 waiting on you. Open."><i class="logo"></i><span>1</span></button>
+          </div>
+        </div>
+        <div class="popup fly" id="popup" role="dialog" aria-label="Superpopup demo, detached">
+          <div class="top">
+            <div class="pill"><i class="logo"></i><span>acme-shop • fix-checkout</span></div>
+            <button class="dock" type="button" id="dock" title="Move to the notch" aria-label="Move to the notch"><svg viewBox="0 0 12 12" aria-hidden="true"><rect x="1.3" y="2.2" width="9.4" height="7.6" rx="1.8"/><path d="M4 4.6h4" stroke-width="1.8"/></svg></button>
+          </div>
+          <div class="card" id="card"></div>
+          <div class="reply">
+            <input id="answer" autocomplete="off" aria-label="Your answer">
+            <div class="bar">
+              <span>Claude Code</span>
+              <button type="button" id="dismiss">Dismiss <span class="key">esc</span></button>
+              <button type="button" id="send" class="send">Send <span class="key">↵</span></button>
+            </div>
           </div>
         </div>
       </div>
@@ -189,55 +283,117 @@ const scenes = [
     hint: "Type what you want changed.", done: a => `You replied: ${a}. Claude carries on.` },
 ];
 const $ = id => document.getElementById(id);
-const popup = $("popup"), card = $("card"), input = $("answer"), send = $("send"), log = $("log");
-const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
-let i = 0, busy = false;
+const mac = $("mac"), popup = $("popup"), card = $("card"), ibody = $("ibody"), iin = $("iin"), log = $("log");
+const fields = [$("ianswer"), $("answer")], sends = [$("isend"), $("send")];   // in the notch, detached
+const bouncy = "cubic-bezier(.2,.9,.25,1.15)", damped = "cubic-bezier(.25,.9,.3,1)";
+let i = 0, busy = false, notch = true;
+const field = () => fields[notch ? 0 : 1];
+const tune = (t, e) => { mac.style.setProperty("--t", t + "s"); mac.style.setProperty("--e", e); };
+// Only the look in use can be clicked or tabbed into.
+function flag(c, on) { if (c) mac.classList.toggle(c, on); iin.inert = !notch || mac.matches(".fold, .min"); popup.inert = notch; }
+// The island is as tall as what it holds, and the hint sits under whichever look is in use.
+function size() {
+  mac.style.setProperty("--h", iin.offsetHeight + "px");
+  mac.style.setProperty("--mh", (mac.matches(".min") ? 44 : notch ? iin.offsetHeight + 6 : popup.offsetTop + popup.offsetHeight) + "px");
+}
 
 function render() {
-  const s = scenes[i];
-  card.innerHTML = `<div class="text ${s.options.length ? "" : "done"}">${s.title ? `<h3>${s.title}</h3>` : ""}<p>${s.body}</p>${s.code ? `<div class="code">${s.code}</div>` : ""}</div>`
-    + (s.options.length ? `<div class="opts">${s.options.map((o, k) => `<button class="opt" type="button" data-k="${k}"><span>${o}</span><span class="key">${k + 1}</span></button>`).join("")}</div>` : "");
-  input.value = ""; input.placeholder = s.hint; update();
-  popup.classList.remove("enter"); void popup.offsetWidth; popup.classList.add("enter");
+  const s = scenes[i], o = s.options;
+  card.innerHTML = `<div class="text ${o.length ? "" : "done"}">${s.title ? `<h3>${s.title}</h3>` : ""}<p>${s.body}</p>${s.code ? `<div class="code">${s.code}</div>` : ""}</div>`
+    + (o.length ? `<div class="opts">${o.map((t, k) => `<button class="opt" type="button" data-k="${k}"><span>${t}</span><span class="key">${k + 1}</span></button>`).join("")}</div>` : "");
+  ibody.innerHTML = `<p${s.title ? "" : ' class="solo"'}>${s.title ? `<b>${s.title}</b>` : ""}${s.body}</p>${s.code ? `<div class="icode">${s.code}</div>` : ""}`
+    + (o.length ? `<div class="iopts${o.length > 3 ? " two" : ""}">${o.map((t, k) => `<button class="iopt" type="button" data-k="${k}"><span class="num">${k + 1}</span><span>${t}</span></button>`).join("")}</div>` : "");
+  fields[0].value = fields[1].value = "";
+  fields[0].placeholder = o.length ? "A number or an answer · esc for Terminal" : "Reply to Claude · esc for Terminal";
+  fields[1].placeholder = s.hint; update(); size();
 }
 function picked(text) {
   const s = scenes[i], n = Number(text.trim());
   return Number.isInteger(n) && n >= 1 && n <= s.options.length ? s.options[n - 1] : text.trim();
 }
-function update() { send.classList.toggle("ready", input.value.trim() !== ""); }
+function update() { sends.forEach((b, k) => b.classList.toggle("ready", fields[k].value.trim() !== "")); }
+function show() {   // out of the notch, or up from below
+  if (notch) { tune(.5, bouncy); flag("fold", false); }
+  else { popup.classList.remove("gone"); void popup.offsetWidth; popup.classList.add("enter"); }
+}
+function hide() {
+  if (notch) { tune(.36, damped); flag("fold", true); }
+  else { popup.classList.remove("enter"); popup.classList.add("gone"); }
+}
 function answer(a) {
   if (busy || !a) return;
   busy = true;
-  const typing = document.activeElement === input;
+  const typing = fields.includes(document.activeElement);
   log.textContent = scenes[i].done(a);
-  popup.classList.remove("enter"); popup.classList.add("gone");   // starts closing at once
-  setTimeout(() => {                    // the next one rises 0.75 s later
+  hide();   // starts closing at once
+  setTimeout(() => {   // the next one comes 0.75 s later
     i = (i + 1) % scenes.length; busy = false;
-    popup.classList.remove("gone"); render();
-    if (typing) input.focus();
+    render(); show();
+    if (typing) field().focus();
   }, 750);
 }
+// The switch, timed like the app's: one look goes into the notch, then the other comes out of it.
+function detach() {
+  if (busy) return;
+  busy = true;
+  const from = document.activeElement;
+  fields[1].value = fields[0].value; notch = false; update(); size();
+  tune(.26, damped); flag("fold", true);
+  setTimeout(() => {
+    popup.classList.remove("enter", "gone"); popup.style.transition = "none"; mac.classList.add("float"); void popup.offsetWidth;
+    popup.style.transition = "transform .38s cubic-bezier(.2,.8,.2,1)"; popup.classList.remove("fly");
+    setTimeout(() => { busy = false; follow(from, fields[1], $("dock")); }, 380);
+  }, 220);
+}
+function dock() {
+  if (busy) return;
+  busy = true;
+  const from = document.activeElement;
+  fields[0].value = fields[1].value; notch = true; update(); size();
+  popup.classList.remove("enter"); popup.style.transition = "transform .15s cubic-bezier(.3,.25,.75,.6)"; popup.classList.add("fly");
+  setTimeout(() => { mac.classList.remove("float"); tune(.2, damped); flag("fold", false); }, 140);
+  setTimeout(() => { busy = false; follow(from, fields[0], $("detach")); }, 340);
+}
+// The cursor follows the switch: from field to field, or for the keyboard from one button to the one that undoes it.
+function follow(from, field, button) { if (fields.includes(from)) field.focus(); else if (from && from.matches("button")) button.focus(); }
+function dismiss() { log.textContent = "Dismissed. The question waits in the terminal."; fields.forEach(f => f.value = ""); update(); }
 
-card.addEventListener("click", e => { const b = e.target.closest(".opt"); if (b) answer(scenes[i].options[b.dataset.k]); });
-input.addEventListener("input", update);
-send.addEventListener("click", () => answer(picked(input.value)));
-$("dismiss").addEventListener("click", () => { log.textContent = "Dismissed. The question waits in the terminal."; input.value = ""; update(); });
-input.addEventListener("keydown", e => {
-  if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); answer(picked(input.value)); }
-  if (e.key === "Escape") $("dismiss").click();
+$("detach").addEventListener("click", detach);
+$("dock").addEventListener("click", dock);
+$("minimize").addEventListener("click", () => {
+  if (busy) return;
+  const from = document.activeElement;
+  tune(.42, bouncy); flag("min", true); size(); follow(from, $("ears"), $("ears")); log.textContent = "Minimized. It waits in the notch until you click it.";
 });
+$("ears").addEventListener("click", () => {
+  tune(.42, bouncy); flag("min", false); size(); log.textContent = "";
+  if (matchMedia("(pointer: fine)").matches) fields[0].focus({ preventScroll: true });   // it opens with the keyboard; a phone keeps its own down
+});
+for (const id of ["detach", "dock", "minimize"]) $(id).addEventListener("mousedown", e => e.preventDefault());   // a click leaves the cursor where it was
+for (const box of [card, ibody]) box.addEventListener("click", e => { const b = e.target.closest("[data-k]"); if (b) answer(scenes[i].options[b.dataset.k]); });
+sends.forEach((b, k) => b.addEventListener("click", () => answer(picked(fields[k].value))));
+$("dismiss").addEventListener("click", dismiss);
+for (const f of fields) {
+  f.addEventListener("input", update);
+  f.addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); answer(picked(f.value)); }
+    if (e.key === "Escape") dismiss();
+  });
+}
 // Keys anywhere on the page drive the demo, as long as nothing else is being typed into.
 document.addEventListener("keydown", e => {
-  if (e.target === input || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (fields.includes(e.target) || e.metaKey || e.ctrlKey || e.altKey || mac.classList.contains("min")) return;
   const s = scenes[i];
   if (/^[1-9]$/.test(e.key) && Number(e.key) <= s.options.length) { e.preventDefault(); answer(s.options[e.key - 1]); }
-  else if (e.key.length === 1 && e.target === document.body) { input.focus(); }
+  else if (e.key.length === 1 && e.target === document.body) { field().focus(); }
 });
+new ResizeObserver(size).observe(iin);
 $("copy").addEventListener("click", async () => {
   await navigator.clipboard.writeText($("cmd").innerText.replace(/\s*\n\s*/g, " "));
   $("copy").textContent = "Copied"; setTimeout(() => $("copy").textContent = "Copy", 1600);
 });
-render();
+render(); flag();
+setTimeout(show, 350);   // the page opens with it coming out of the notch
 </script>
 </body>
 </html>
