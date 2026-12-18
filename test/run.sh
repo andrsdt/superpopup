@@ -48,6 +48,10 @@ QF=$(jq -c --arg q "$twenty" '.tool_input.questions[0].question=$q' <<<"$Q1"); Q
 SUPERPOPUP_KEYS="click 2";                    ok "a question of twenty words is shown" "$(hook <<<"$QF" | jq -r "$ans|to_entries[0].value")" Blue
 SUPERPOPUP_KEYS="esc";                        ok "a longer question goes back" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput|.permissionDecision+" "+(.permissionDecisionReason|test("at 21 words")|tostring)')" 'deny true'
 SUPERPOPUP_KEYS="click 1";                    ok "and is shown the second time" "$(hook <<<"$QL" | jq -r "$ans|to_entries[0].value")" Red
+NEW='{'$base',"hook_event_name":"UserPromptSubmit"}'   # sent back and never asked again: the next turn starts with its chance intact
+SUPERPOPUP_KEYS="esc"; hook <<<"$QL" >/dev/null; hook <<<"$NEW"
+ok "a new prompt gives the chance to rewrite back" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput.permissionDecision')" deny
+hook <<<"$NEW"
 CLAUDE_CODE_SESSION_ID=test $bin notify "$twenty" 2>/tmp/superpopup-test.note; rc=$?
 ok "a long sentence goes back" "$rc $(grep -c 'at most 15 words' /tmp/superpopup-test.note)" '1 1'
 SUPERPOPUP_KEYS="type no;return"; hook <<<"$STOP"; ok "and nothing is kept of it" "$(grep -c replied /tmp/superpopup-test.err)" 0
