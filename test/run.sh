@@ -42,6 +42,20 @@ NOTE='{'$base',"hook_event_name":"UserPromptSubmit","prompt":"<task-notification
 CLAUDE_CODE_SESSION_ID=test $bin notify "Kept."; hook <<<"$NOTE"; SUPERPOPUP_KEYS="type ok;return"; hook <<<"$STOP"; rc=$?
 ok "a finished background task keeps the sentence" "$rc $(grep replied /tmp/superpopup-test.err)" "2 The user replied from the popup: ok"
 
+# too long to read at a glance: it goes back to Claude to be rewritten, once
+twenty='one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'
+QF=$(jq -c --arg q "$twenty" '.tool_input.questions[0].question=$q' <<<"$Q1"); QL=$(jq -c --arg q "$twenty more?" '.tool_input.questions[0].question=$q' <<<"$Q1")
+SUPERPOPUP_KEYS="click 2";                    ok "a question of twenty words is shown" "$(hook <<<"$QF" | jq -r "$ans|to_entries[0].value")" Blue
+SUPERPOPUP_KEYS="esc";                        ok "a longer question goes back" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput|.permissionDecision+" "+(.permissionDecisionReason|test("at 21 words")|tostring)')" 'deny true'
+SUPERPOPUP_KEYS="click 1";                    ok "and is shown the second time" "$(hook <<<"$QL" | jq -r "$ans|to_entries[0].value")" Red
+CLAUDE_CODE_SESSION_ID=test $bin notify "$twenty" 2>/tmp/superpopup-test.note; rc=$?
+ok "a long sentence goes back" "$rc $(grep -c 'at most 15 words' /tmp/superpopup-test.note)" '1 1'
+SUPERPOPUP_KEYS="type no;return"; hook <<<"$STOP"; ok "and nothing is kept of it" "$(grep -c replied /tmp/superpopup-test.err)" 0
+CLAUDE_CODE_SESSION_ID=test $bin notify "$twenty"; rc=$?; SUPERPOPUP_KEYS="type ok;return"; hook <<<"$STOP"
+ok "the second time it is shown" "$rc $(grep -c 'from the popup: ok' /tmp/superpopup-test.err)" '0 1'
+CLAUDE_CODE_SESSION_ID=test $bin notify "${twenty%% sixteen*} https://github.com/a/b/pull/7"; ok "a link is not counted" "$?" 0
+hook <<<"$END"; rm -f /tmp/superpopup-test.note
+
 # muted folder, headless run
 $bin toggle off >/dev/null; SUPERPOPUP_KEYS="type 1;return"; ok "muted folder" "$(hook <<<"$P")" ''; $bin toggle on >/dev/null
 export CLAUDE_CODE_SESSION_ATTENDED=0; ok "headless run" "$(hook <<<"$P")" ''; unset CLAUDE_CODE_SESSION_ATTENDED
