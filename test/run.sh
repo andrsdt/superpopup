@@ -36,6 +36,8 @@ STOP='{'$base',"hook_event_name":"Stop"}'
 SUPERPOPUP_KEYS="esc"; hook <<<"$STOP"; ok "stop without a sentence is silent" "$?" 0
 CLAUDE_CODE_SESSION_ID=test $bin notify "All green."; SUPERPOPUP_KEYS="type ship it;return"; hook <<<"$STOP"; rc=$?
 ok "reply wakes the session" "$rc $(grep replied /tmp/superpopup-test.err)" "2 The user replied from the popup: ship it"
+CLAUDE_CODE_SESSION_ID=test $bin notify "Pull request 7 is green. https://github.com/a/b/pull/7"; SUPERPOPUP_KEYS="link;wait 0.5;type merged;return"; hook <<<"$STOP"; rc=$?
+ok "a link opens and the popup stays" "$rc $(grep -c 'opened=https://github.com/a/b/pull/7' /tmp/superpopup-test.err) $(grep -c 'popup: merged' /tmp/superpopup-test.err)" "2 1 1"
 CLAUDE_CODE_SESSION_ID=test $bin notify "Stale."; hook <<<'{'$base',"hook_event_name":"UserPromptSubmit"}'; SUPERPOPUP_KEYS="esc"; hook <<<"$STOP"; ok "a new prompt drops the old sentence" "$(grep -c key= /tmp/superpopup-test.err)" 0
 
 NOTE='{'$base',"hook_event_name":"UserPromptSubmit","prompt":"<task-notification>\n<task-id>x</task-id>"}'   # how a finished background task arrives
