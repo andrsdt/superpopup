@@ -42,11 +42,13 @@ final class Popup: ObservableObject {
     }
     func send() { if live, let r = pending { finish(r) } }
     func dismiss() { if live { close() } }
-    /// Opens a link in the browser. A note has nothing else to answer, so opening its link closes it.
-    /// That is a dismissal on purpose, not a reply: the session stays idle, because he went to the link instead.
+    /// Opens a link in the browser and leaves the popup as it is. Looking at the link is not an answer: he may still want to give one.
     func open(_ link: Link) {
+        #if TESTING
+        if env["SUPERPOPUP_KEYS"] != nil { FileHandle.standardError.write(Data("opened=\(link.url)\n".utf8)) } else { NSWorkspace.shared.open(link.url) }   // a scripted run opens no browser
+        #else
         NSWorkspace.shared.open(link.url)
-        if ask.options.isEmpty && !ask.isPermission && asks.count == 1 { dismiss() }
+        #endif
     }
 
     /// The queue lock is held until the process exits, on purpose: the next popup comes once this one has left the screen.
@@ -557,6 +559,7 @@ enum Script {
             let p = step.split(separator: " ", maxSplits: 1).map(String.init)
             switch p.first {
             case "wait": at += Double(p[1])!
+            case "link": DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.open(popup.ask.links[0]) }; at += 0.3
             case "count": DispatchQueue.main.asyncAfter(deadline: .now() + at) { FileHandle.standardError.write(Data("count=\(Waiting.shared.count)\n".utf8)) }
             // Without the keyboard (SUPERPOPUP_NOKEY) the text is set, not typed: whoever is typing elsewhere keeps their keys.
             case "type": for c in p[1] { if quiet { DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.text.append(c) } } else { key(String(c), 0) }; at += 0.06 }

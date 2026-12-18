@@ -36,11 +36,38 @@ STOP='{'$base',"hook_event_name":"Stop"}'
 SUPERPOPUP_KEYS="esc"; hook <<<"$STOP"; ok "stop without a sentence is silent" "$?" 0
 CLAUDE_CODE_SESSION_ID=test $bin notify "All green."; SUPERPOPUP_KEYS="type ship it;return"; hook <<<"$STOP"; rc=$?
 ok "reply wakes the session" "$rc $(grep replied /tmp/superpopup-test.err)" "2 The user replied from the popup: ship it"
+CLAUDE_CODE_SESSION_ID=test $bin notify "Pull request 7 is green. https://github.com/a/b/pull/7"; SUPERPOPUP_KEYS="link;wait 0.5;type merged;return"; hook <<<"$STOP"; rc=$?
+ok "a link opens and the popup stays" "$rc $(grep -c 'opened=https://github.com/a/b/pull/7' /tmp/superpopup-test.err) $(grep -c 'popup: merged' /tmp/superpopup-test.err)" "2 1 1"
 CLAUDE_CODE_SESSION_ID=test $bin notify "Stale."; hook <<<'{'$base',"hook_event_name":"UserPromptSubmit"}'; SUPERPOPUP_KEYS="esc"; hook <<<"$STOP"; ok "a new prompt drops the old sentence" "$(grep -c key= /tmp/superpopup-test.err)" 0
 
 NOTE='{'$base',"hook_event_name":"UserPromptSubmit","prompt":"<task-notification>\n<task-id>x</task-id>"}'   # how a finished background task arrives
 CLAUDE_CODE_SESSION_ID=test $bin notify "Kept."; hook <<<"$NOTE"; SUPERPOPUP_KEYS="type ok;return"; hook <<<"$STOP"; rc=$?
 ok "a finished background task keeps the sentence" "$rc $(grep replied /tmp/superpopup-test.err)" "2 The user replied from the popup: ok"
+
+# too long to read at a glance: it goes back to Claude to be rewritten, once
+twenty='one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'
+QF=$(jq -c --arg q "$twenty" '.tool_input.questions[0].question=$q' <<<"$Q1"); QL=$(jq -c --arg q "$twenty more?" '.tool_input.questions[0].question=$q' <<<"$Q1")
+SUPERPOPUP_KEYS="click 2";                    ok "a question of twenty words is shown" "$(hook <<<"$QF" | jq -r "$ans|to_entries[0].value")" Blue
+SUPERPOPUP_KEYS="esc";                        ok "a longer question goes back" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput|.permissionDecision+" "+(.permissionDecisionReason|test("at 21 words")|tostring)')" 'deny true'
+SUPERPOPUP_KEYS="click 1";                    ok "and is shown the second time" "$(hook <<<"$QL" | jq -r "$ans|to_entries[0].value")" Red
+NEW='{'$base',"hook_event_name":"UserPromptSubmit"}'   # sent back and never asked again: the next turn starts with its chance intact
+SUPERPOPUP_KEYS="esc"; hook <<<"$QL" >/dev/null; hook <<<"$NEW"
+ok "a new prompt gives the chance to rewrite back" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput.permissionDecision')" deny
+hook <<<"$NOTE"; SUPERPOPUP_KEYS="click 1";   ok "a finished background task in between leaves the second try alone" "$(hook <<<"$QL" | jq -r "$ans|to_entries[0].value")" Red
+SUPERPOPUP_KEYS="esc"; hook <<<"$QL" >/dev/null
+SUPERPOPUP_KEYS="click 1"; hook <<<"$Q1" >/dev/null   # the rewrite that was asked for: it fits, and it is shown
+SUPERPOPUP_KEYS="esc";                        ok "after a rewrite that fits, the next long question goes back too" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput.permissionDecision')" deny
+hook <<<"$NEW"
+CLAUDE_CODE_SESSION_ID=test $bin notify "$twenty" 2>/dev/null
+SUPERPOPUP_KEYS="esc";                        ok "a sentence sent back leaves the question its own chance" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput.permissionDecision')" deny
+hook <<<"$NEW"
+CLAUDE_CODE_SESSION_ID=test $bin notify "$twenty" 2>/tmp/superpopup-test.note; rc=$?
+ok "a long sentence goes back" "$rc $(grep -c 'at most 15 words' /tmp/superpopup-test.note)" '1 1'
+SUPERPOPUP_KEYS="type no;return"; hook <<<"$STOP"; ok "and nothing is kept of it" "$(grep -c replied /tmp/superpopup-test.err)" 0
+CLAUDE_CODE_SESSION_ID=test $bin notify "$twenty"; rc=$?; SUPERPOPUP_KEYS="type ok;return"; hook <<<"$STOP"
+ok "the second time it is shown" "$rc $(grep -c 'from the popup: ok' /tmp/superpopup-test.err)" '0 1'
+CLAUDE_CODE_SESSION_ID=test $bin notify "${twenty%% sixteen*} https://github.com/a/b/pull/7"; ok "a link is not counted" "$?" 0
+hook <<<"$END"; rm -f /tmp/superpopup-test.note
 
 # muted folder, headless run
 $bin toggle off >/dev/null; SUPERPOPUP_KEYS="type 1;return"; ok "muted folder" "$(hook <<<"$P")" ''; $bin toggle on >/dev/null
