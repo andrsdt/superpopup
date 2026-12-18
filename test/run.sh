@@ -49,6 +49,10 @@ ask() { (perl -e 'alarm 30; exec @ARGV' $bin hook <<<"$Q1" >/dev/null 2>&1; echo
 SUPERPOPUP_KEYS="wait 1.5;click 1"; ask 1; SUPERPOPUP_KEYS="click 1"; for n in 2 3 4 5; do sleep 0.3; ask $n; done; wait
 ok "queue in the order asked" "$(xargs < $order)" '1 2 3 4 5'
 ok "stale waiting file is swept" "$(ls "$tmp" | grep -c "superpopup.waiting.$$\$")" 0; rm -f $order
+# a popup that gets a dead one's process number replaces the leftover file, so it is counted and keeps its place
+SUPERPOPUP_KEYS="wait 1.5;click 1"
+perl -e 'my $f = shift() . "superpopup.waiting.$$"; open(my $h, ">", $f); close $h; utime(1577836800, 1577836800, $f); alarm 15; exec @ARGV' "$tmp" $bin hook <<<"$Q1" >/dev/null 2>&1 & a=$!; sleep 1.8
+ok "a leftover with its own number is replaced" "$(ls "$tmp" | grep -c "superpopup.waiting.$a\$")" 1; wait $a
 
 # a new prompt closes open and queued popups of that session, and only those
 SUPERPOPUP_KEYS="wait 60"
