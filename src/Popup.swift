@@ -374,15 +374,37 @@ let tempDir: String = {
 }()
 var waitingFile: String?
 
-/// Answers owed across all sessions: each popup on screen or queued counts the questions it still holds,
-/// which is what its file says. Files of dead processes are swept.
-func pendingCount() -> Int {
+/// When that process started, or nil if it is gone.
+private func started(_ pid: pid_t) -> Date? {
+    var info = proc_bsdinfo()
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 else { return nil }
+    return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6)
+}
+
+/// The live popups, on screen or queued, each with the moment it asked: its file's birth. A file is swept when its
+/// process is gone, or when it is older than the process now wearing its number (a popup that died hard, long ago).
+private func waiters() -> [(file: String, asked: Date)] {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: tempDir)) ?? []
-    return names.reduce(0) { sum, name in
-        guard name.hasPrefix("superpopup.waiting."), let pid = pid_t(name.dropFirst(19)) else { return sum }   // 19: the prefix's length
-        guard kill(pid, 0) == 0 else { unlink(tempDir + name); return sum }
-        return sum + max(1, Int((try? String(contentsOfFile: tempDir + name, encoding: .utf8)) ?? "") ?? 1)
+    return names.compactMap { name in
+        guard name.hasPrefix("superpopup.waiting."), let pid = pid_t(name.dropFirst(19)) else { return nil }   // 19: the prefix's length
+        let file = tempDir + name
+        guard let asked = (try? FileManager.default.attributesOfItem(atPath: file))?[.creationDate] as? Date,
+              let start = started(pid), start <= asked else { unlink(file); return nil }
+        return (file, asked)
     }
+}
+
+/// Answers owed across all sessions: each popup on screen or queued counts the questions it still holds,
+/// which is what its file says.
+func pendingCount() -> Int {
+    waiters().reduce(0) { $0 + max(1, Int((try? String(contentsOfFile: $1.file, encoding: .utf8)) ?? "") ?? 1) }
+}
+
+/// The queue is served in the order asked: a popup takes its turn only when none alive has waited longer.
+func firstInLine() -> Bool {
+    let all = waiters()
+    guard let me = all.first(where: { $0.file == waitingFile }) else { return true }
+    return !all.contains { $0.asked < me.asked }
 }
 
 #if TESTING
@@ -428,7 +450,7 @@ func show(_ popup: Popup) {
         if popup.watch?.answered(after: lines) == true { exit(0) }
     }
 
-    // Queue: one popup on screen at a time. The system drops the lock if a process dies.
+    // Queue: one popup on screen at a time, in the order asked. The system drops the lock if a process dies.
     let lock = open(tempDir + "superpopup.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
     waitingFile = tempDir + "superpopup.waiting.\(getpid())"
     FileManager.default.createFile(atPath: waitingFile!, contents: Data("\(popup.asks.count)".utf8))
@@ -436,7 +458,7 @@ func show(_ popup: Popup) {
     Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { timer in
         // Never open under someone's fingers: wait for a pause in typing.
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
-        guard idle > 0.8, lock < 0 || flock(lock, LOCK_EX | LOCK_NB) == 0 else { return }
+        guard idle > 0.8, firstInLine(), lock < 0 || flock(lock, LOCK_EX | LOCK_NB) == 0 else { return }
         timer.invalidate()
         presenter = Presenter(popup); presenter!.start()
     }

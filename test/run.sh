@@ -42,6 +42,14 @@ CLAUDE_CODE_SESSION_ID=test $bin notify "Stale."; hook <<<'{'$base',"hook_event_
 $bin toggle off >/dev/null; SUPERPOPUP_KEYS="type 1;return"; ok "muted folder" "$(hook <<<"$P")" ''; $bin toggle on >/dev/null
 export CLAUDE_CODE_SESSION_ATTENDED=0; ok "headless run" "$(hook <<<"$P")" ''; unset CLAUDE_CODE_SESSION_ATTENDED
 
+# the queue is served in the order asked, and a file left by a popup that died hard holds nobody back
+tmp=$(getconf DARWIN_USER_TEMP_DIR); order=/tmp/superpopup-test.order; : > $order
+touch -t 202001010000 "${tmp}superpopup.waiting.$$"   # older than the process that now has that number: stale
+ask() { (perl -e 'alarm 30; exec @ARGV' $bin hook <<<"$Q1" >/dev/null 2>&1; echo $1 >> $order) & }
+SUPERPOPUP_KEYS="wait 1.5;click 1"; ask 1; SUPERPOPUP_KEYS="click 1"; for n in 2 3 4 5; do sleep 0.3; ask $n; done; wait
+ok "queue in the order asked" "$(xargs < $order)" '1 2 3 4 5'
+ok "stale waiting file is swept" "$(ls "$tmp" | grep -c "superpopup.waiting.$$\$")" 0; rm -f $order
+
 # a new prompt closes open and queued popups of that session, and only those
 SUPERPOPUP_KEYS="wait 60"
 $bin hook <<<"$P" & a=$!; sleep 2; $bin hook <<<"$P" & b=$!; $bin hook <<<"${P/\"test\"/\"other\"}" & c=$!; sleep 2
