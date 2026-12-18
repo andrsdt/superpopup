@@ -403,6 +403,8 @@ func pendingCount() -> Int {
 /// The queue is served in the order asked: a popup takes its turn only when none alive has waited longer.
 func firstInLine() -> Bool {
     let all = waiters()
+    // Without a file of its own (the temp folder refused it) it has no place to wait for: it goes when the screen is free,
+    // as every popup did before the queue had an order. Waiting for a place it cannot prove would be waiting for ever.
     guard let me = all.first(where: { $0.file == waitingFile }) else { return true }
     return !all.contains { $0.asked < me.asked }
 }
