@@ -43,10 +43,11 @@ final class Popup: ObservableObject {
     func send() { if live, let r = pending { finish(r) } }
     func dismiss() { if live { close() } }
     /// Opens a link in the browser. A note has nothing else to answer, so opening its link closes it.
+    /// That is a dismissal on purpose, not a reply: the session stays idle, because he went to the link instead.
     func open(_ link: Link) {
         NSWorkspace.shared.open(link.url)
         if ask.options.isEmpty && !ask.isPermission && asks.count == 1 { dismiss() }
-    }   // no output: Claude Code shows its normal prompt
+    }
 
     func close() {
         guard !closing else { return }
@@ -405,7 +406,8 @@ func show(_ popup: Popup) {
 
     // A new prompt in that session, or the session ending, makes this popup moot. Works while queued too.
     if !popup.session.isEmpty {
-        DistributedNotificationCenter.default().addObserver(forName: closeNote, object: popup.session, queue: .main) { _ in exit(0) }
+        // exitCode, not 0: a reply already given must still wake the session if this lands while the popup is closing.
+        DistributedNotificationCenter.default().addObserver(forName: closeNote, object: popup.session, queue: .main) { _ in exit(exitCode) }
     }
     var offset: UInt64 = 0
     if let t = popup.transcript, let h = FileHandle(forReadingAtPath: t) {

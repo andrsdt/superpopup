@@ -84,14 +84,16 @@ func questionAsks(_ input: JSON) -> [Ask] {
 
 func questionOutput(_ input: JSON, asks: [Ask], replies: [Reply]) -> JSON {
     var answers: [String: String] = [:]
-    for (ask, reply) in zip(asks, replies) {
+    var updated = input["tool_input"] as? JSON ?? [:]
+    // Keyed by the question as Claude wrote it: the popup shows it without its links, and that text is not the key.
+    let keys = (updated["questions"] as? [JSON] ?? []).map { $0["question"] as? String ?? "" }
+    for (key, (ask, reply)) in zip(keys, zip(asks, replies)) {
         switch reply {
-        case .picked(let i): answers[ask.body] = i.map { ask.options[$0] }.joined(separator: ", ")
-        case .text(let t): answers[ask.body] = t
-        case .mixed(let i, let t): answers[ask.body] = (i.map { ask.options[$0] } + [t]).joined(separator: ", ")
+        case .picked(let i): answers[key] = i.map { ask.options[$0] }.joined(separator: ", ")
+        case .text(let t): answers[key] = t
+        case .mixed(let i, let t): answers[key] = (i.map { ask.options[$0] } + [t]).joined(separator: ", ")
         }
     }
-    var updated = input["tool_input"] as? JSON ?? [:]
     updated["answers"] = answers
     return ["hookSpecificOutput": ["hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": updated] as JSON]
 }
@@ -236,6 +238,9 @@ func selftest() -> Int32 {
     let answers = dig(out, "hookSpecificOutput", "updatedInput", "answers") as? [String: String]
     check(answers == ["Which?": "neither", "Many?": "X, Z"], "answers")
     check((dig(out, "hookSpecificOutput", "updatedInput", "questions") as? [JSON])?.count == 2, "questions echoed")
+    let linked: JSON = ["tool_input": ["questions": [["question": "Merge https://github.com/a/b/pull/7 now?", "options": [["label": "Yes"], ["label": "No"]]]]]]
+    let linkedOut = questionOutput(linked, asks: questionAsks(linked), replies: [.picked([0])])
+    check(dig(linkedOut, "hookSpecificOutput", "updatedInput", "answers") as? [String: String] == ["Merge https://github.com/a/b/pull/7 now?": "Yes"], "a question with a link keeps its own text as the key")
 
     let rule: JSON = ["type": "addRules", "behavior": "allow", "rules": [["toolName": "Bash", "ruleContent": "ls *"]]]
     let p: JSON = ["tool_name": "Bash", "tool_input": ["command": "ls"], "permission_suggestions": [rule]]
