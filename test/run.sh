@@ -8,6 +8,7 @@ hook() { perl -e 'alarm 15; exec @ARGV' $bin hook 2>/tmp/superpopup-test.err; }
 base='"session_id":"test","cwd":"'$PWD'"'
 Q1='{'$base',"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which?","header":"Pick","multiSelect":false,"options":[{"label":"Red"},{"label":"Blue"}]}]}}'
 QM='{'$base',"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which?","header":"One","multiSelect":false,"options":[{"label":"Red"},{"label":"Blue"}]},{"question":"Toppings?","header":"Many","multiSelect":true,"options":[{"label":"A"},{"label":"B"},{"label":"C"}]}]}}'
+QS='{'$base',"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which?","header":"One","multiSelect":false,"options":[{"label":"Red"},{"label":"Blue"},{"label":"Green"}]},{"question":"Size?","header":"Two","multiSelect":false,"options":[{"label":"S"},{"label":"L"}]}]}}'
 P='{'$base',"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"ls"},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"ls *"}],"behavior":"allow","destination":"localSettings"}]}'
 END='{'$base',"hook_event_name":"SessionEnd"}'
 $bin toggle on >/dev/null; hook <<<"$END"   # clean state, even after an interrupted run
@@ -18,7 +19,9 @@ ok "window takes the keyboard" "$(grep -c 'key=true' /tmp/superpopup-test.err)" 
 SUPERPOPUP_KEYS="type a green one;return";    ok "free text"              "$(hook <<<"$Q1" | jq -c $ans)" '{"Which?":"a green one"}'
 SUPERPOPUP_KEYS="click 1";                    ok "click"                  "$(hook <<<"$Q1" | jq -c $ans)" '{"Which?":"Red"}'
 SUPERPOPUP_KEYS="return;esc";                 ok "dismiss says nothing"   "$(hook <<<"$Q1")" ''
-SUPERPOPUP_KEYS="click 1;wait 0.5;click 1;click 3;return"; ok "two questions, multi-select" "$(hook <<<"$QM" | jq -cS $ans)" '{"Toppings?":"A, C","Which?":"Red"}'
+SUPERPOPUP_KEYS="count;click 1;wait 0.5;count;click 1;click 3;return"; ok "two questions, multi-select" "$(hook <<<"$QM" | jq -cS $ans)" '{"Toppings?":"A, C","Which?":"Red"}'
+ok "counts the answers still owed" "$(grep -o 'count=[0-9]*' /tmp/superpopup-test.err | xargs)" 'count=2 count=1'   # a real popup waiting elsewhere adds to both
+SUPERPOPUP_KEYS="click 3;wait 0.5;click 2"; ok "second question with fewer options" "$(hook <<<"$QS" | jq -cS $ans)" '{"Size?":"L","Which?":"Green"}'
 SUPERPOPUP_KEYS="type 1;return";              ok "allow"                  "$(hook <<<"$P" | jq -c $dec)" '{"behavior":"allow"}'
 SUPERPOPUP_KEYS="type 2;return";              ok "always allow"           "$(hook <<<"$P" | jq -r "$dec.updatedPermissions[0].rules[0].ruleContent")" 'ls *'
 SUPERPOPUP_KEYS="type use rg;return";         ok "deny with message"      "$(hook <<<"$P" | jq -r "$dec|.behavior+\" \"+.message")" 'deny The user said no and replied: use rg'
