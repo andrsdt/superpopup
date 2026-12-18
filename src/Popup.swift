@@ -453,6 +453,7 @@ func show(_ popup: Popup) {
     // Queue: one popup on screen at a time, in the order asked. The system drops the lock if a process dies.
     let lock = open(tempDir + "superpopup.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
     waitingFile = tempDir + "superpopup.waiting.\(getpid())"
+    // A new file each time: a leftover of a dead popup with this same number is replaced, so the birth is this popup's own.
     FileManager.default.createFile(atPath: waitingFile!, contents: Data("\(popup.asks.count)".utf8))
     atexit { if let f = waitingFile { unlink(f) } }
     Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { timer in
