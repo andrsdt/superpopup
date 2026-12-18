@@ -53,7 +53,8 @@ SUPERPOPUP_KEYS="click 1";                    ok "and is shown the second time" 
 NEW='{'$base',"hook_event_name":"UserPromptSubmit"}'   # sent back and never asked again: the next turn starts with its chance intact
 SUPERPOPUP_KEYS="esc"; hook <<<"$QL" >/dev/null; hook <<<"$NEW"
 ok "a new prompt gives the chance to rewrite back" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput.permissionDecision')" deny
-hook <<<"$NOTE";                              ok "and so does a finished background task" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput.permissionDecision')" deny
+hook <<<"$NOTE"; SUPERPOPUP_KEYS="click 1";   ok "a finished background task in between leaves the second try alone" "$(hook <<<"$QL" | jq -r "$ans|to_entries[0].value")" Red
+SUPERPOPUP_KEYS="esc"; hook <<<"$QL" >/dev/null
 SUPERPOPUP_KEYS="click 1"; hook <<<"$Q1" >/dev/null   # the rewrite that was asked for: it fits, and it is shown
 SUPERPOPUP_KEYS="esc";                        ok "after a rewrite that fits, the next long question goes back too" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput.permissionDecision')" deny
 hook <<<"$NEW"
