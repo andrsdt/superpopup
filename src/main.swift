@@ -43,6 +43,8 @@ Whatever follows "The user replied from the popup:" (a hook message) or "The use
 /// Text over its length goes back to Claude to be rewritten, but never twice in a row: the next try of that kind (a question,
 /// a sentence) is shown whatever its length, so a question can come late and never gets lost. A script's sentence has nobody
 /// to rewrite it and is never sent back.
+/// A text that fits takes the mark away as well, on purpose: it is the rewrite that was asked for, so the next over-long text
+/// is a new one and goes back in its turn. Keeping the mark until the turn ends would let every later one through unread.
 func sendsBack(_ note: String?, _ kind: String, _ session: String) -> Bool {
     let key = "sentback.\(kind)." + session, before = store.bool(forKey: key)
     let back = note != nil && !before
