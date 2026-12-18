@@ -32,7 +32,8 @@ let instruction = """
 The user has Superpopup installed: a small desktop popup for moments when you wait on them and they may be in another window.
 As the last action of a turn, run `superpopup notify "<one sentence>"` when the turn leaves something waiting on the user that they were probably not watching: a long or unattended job finished, a pull request is ready or went green, a draft is ready to send, or you are blocked on them.
 Do not run it when you just answered a question, for progress updates, when you use AskUserQuestion or need a permission (those pop up by themselves), or from a subagent.
-The sentence is read at a glance: at most 25 words, plain prose, the outcome first, then what you need from them. No markdown, links, paths, ids, quotes, or the characters $ ` \\ !.
+The sentence is read at a glance: at most 25 words, plain prose, the outcome first, then what you need from them. No markdown, paths, ids, quotes, or the characters $ ` \\ !.
+When they act somewhere, such as a pull request, a ticket, a Slack draft or a page, put its full URL after the sentence, inside the same quotes: the popup shows it as a button that opens it, and leaves it out of the sentence.
 Whatever follows "The user replied from the popup:" (a hook message) or "The user said no and replied:" (a denied permission) was typed by the user in the popup. Treat it as their own message and act on it.
 """
 
@@ -75,11 +76,12 @@ func runHook() {
     case "Stop":
         guard let text = store.string(forKey: "pending." + session) else { return }
         save("pending." + session, nil)
-        show(Popup(asks: [Ask(body: text)], cwd: cwd, session: session) {
+        let (body, links) = splitLinks(text)
+        show(Popup(asks: [Ask(body: body, links: links)], cwd: cwd, session: session) {
             guard case .text(let reply)? = $0.first else { return }
             // asyncRewake: exit code 2 wakes the idle session with what is on stderr.
             FileHandle.standardError.write(Data("The user replied from the popup: \(reply)\n".utf8))
-            exit(2)
+            exitCode = 2   // the popup exits with it once its closing animation ends
         })
     default: return
     }
@@ -106,7 +108,8 @@ case "hook": runHook()
 case "notify":
     notify(args.count > 1 ? args[1...].joined(separator: " ") : String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self))
 case "show":
-    show(Popup(asks: [Ask(body: args.dropFirst().joined(separator: " "), canReply: false)], cwd: FileManager.default.currentDirectoryPath, session: "", orphan: true) { _ in })
+    let (body, links) = splitLinks(args.dropFirst().joined(separator: " "))
+    show(Popup(asks: [Ask(body: body, canReply: false, links: links)], cwd: FileManager.default.currentDirectoryPath, session: "", orphan: true) { _ in })
 case "toggle":
     let key = "muted." + URL(fileURLWithPath: FileManager.default.currentDirectoryPath).standardizedFileURL.path
     let mute = args.count > 1 && ["on", "off"].contains(args[1]) ? args[1] == "off" : !store.bool(forKey: key)

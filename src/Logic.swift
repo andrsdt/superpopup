@@ -13,6 +13,38 @@ struct Ask {
     var multi = false
     var isPermission = false
     var canReply = true
+    var links: [Link] = []
+}
+
+struct Link: Equatable { let label: String; let url: URL }
+
+/// Pulls the web links out of a sentence: what is left reads on its own, and each link becomes a button.
+func splitLinks(_ text: String) -> (String, [Link]) {
+    guard let d = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return (text, []) }
+    var rest = text, links: [Link] = []
+    for m in d.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+        guard let url = m.url, url.scheme == "https" || url.scheme == "http", let r = Range(m.range, in: rest) else { continue }
+        // "is green: <link>" reads "is green", so a colon or dash that introduced the link goes with it.
+        let before = rest[..<r.lowerBound].replacingOccurrences(of: #"[\s:\-–—]+$"#, with: "", options: .regularExpression)
+        rest = before + " " + rest[r.upperBound...]
+        if !links.contains(where: { $0.url == url }) { links.insert(Link(label: linkLabel(url), url: url), at: 0) }
+    }
+    rest = rest.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        .replacingOccurrences(of: #"\s+([.,;:!?)])"#, with: "$1", options: .regularExpression)
+        .replacingOccurrences(of: #"\(\)|[\s:(]+$"#, with: "", options: .regularExpression)
+        .trimmingCharacters(in: .whitespaces)
+    return (rest, Array(links.prefix(3)))
+}
+
+/// What the button says, as short as a hint: #571, TICKET-9, Slack, else the site.
+func linkLabel(_ url: URL) -> String {
+    let p = url.pathComponents, host = (url.host ?? "").replacingOccurrences(of: "www.", with: "")
+    if host == "github.com", p.count >= 5 {
+        switch p[3] { case "pull", "issues": return "#\(p[4])"; case "actions": return "Actions"; default: break }
+    }
+    if host.hasSuffix("atlassian.net"), let i = p.firstIndex(of: "browse"), i + 1 < p.count { return p[i + 1] }
+    if host.hasSuffix("slack.com") { return "Slack" }
+    return host
 }
 
 enum Reply: Equatable {
@@ -42,23 +74,26 @@ func questionAsks(_ input: JSON) -> [Ask] {
     let questions = (input["tool_input"] as? JSON)?["questions"] as? [JSON] ?? []
     return questions.map { q in
         let options = q["options"] as? [JSON] ?? []
-        return Ask(title: q["header"] as? String ?? "", body: q["question"] as? String ?? "",
+        let (body, links) = splitLinks(q["question"] as? String ?? "")
+        return Ask(title: q["header"] as? String ?? "", body: body,
                    options: options.map { $0["label"] as? String ?? "" },
                    tips: options.map { $0["description"] as? String ?? "" },
-                   multi: q["multiSelect"] as? Bool ?? false)
+                   multi: q["multiSelect"] as? Bool ?? false, links: links)
     }
 }
 
 func questionOutput(_ input: JSON, asks: [Ask], replies: [Reply]) -> JSON {
     var answers: [String: String] = [:]
-    for (ask, reply) in zip(asks, replies) {
+    var updated = input["tool_input"] as? JSON ?? [:]
+    // Keyed by the question as Claude wrote it: the popup shows it without its links, and that text is not the key.
+    let keys = (updated["questions"] as? [JSON] ?? []).map { $0["question"] as? String ?? "" }
+    for (key, (ask, reply)) in zip(keys, zip(asks, replies)) {
         switch reply {
-        case .picked(let i): answers[ask.body] = i.map { ask.options[$0] }.joined(separator: ", ")
-        case .text(let t): answers[ask.body] = t
-        case .mixed(let i, let t): answers[ask.body] = (i.map { ask.options[$0] } + [t]).joined(separator: ", ")
+        case .picked(let i): answers[key] = i.map { ask.options[$0] }.joined(separator: ", ")
+        case .text(let t): answers[key] = t
+        case .mixed(let i, let t): answers[key] = (i.map { ask.options[$0] } + [t]).joined(separator: ", ")
         }
     }
-    var updated = input["tool_input"] as? JSON ?? [:]
     updated["answers"] = answers
     return ["hookSpecificOutput": ["hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": updated] as JSON]
 }
@@ -147,7 +182,7 @@ func permissionOutput(_ reply: Reply, _ choices: [Choice]) -> (JSON, bypass: Boo
 func isOwnNotify(_ input: JSON) -> Bool {
     guard input["tool_name"] as? String == "Bash",
           let command = (input["tool_input"] as? JSON)?["command"] as? String else { return false }
-    return command.range(of: #"\Asuperpopup notify ("[^"$`\\!\n]*"|'[^'\n]*')\z"#, options: .regularExpression) != nil
+    return command.range(of: #"\Asuperpopup notify( ("[^"$`\\!\n]*"|'[^'\n]*'))+\z"#, options: .regularExpression) != nil
 }
 
 // MARK: Answered in the terminal
@@ -203,6 +238,9 @@ func selftest() -> Int32 {
     let answers = dig(out, "hookSpecificOutput", "updatedInput", "answers") as? [String: String]
     check(answers == ["Which?": "neither", "Many?": "X, Z"], "answers")
     check((dig(out, "hookSpecificOutput", "updatedInput", "questions") as? [JSON])?.count == 2, "questions echoed")
+    let linked: JSON = ["tool_input": ["questions": [["question": "Merge https://github.com/a/b/pull/7 now?", "options": [["label": "Yes"], ["label": "No"]]]]]]
+    let linkedOut = questionOutput(linked, asks: questionAsks(linked), replies: [.picked([0])])
+    check(dig(linkedOut, "hookSpecificOutput", "updatedInput", "answers") as? [String: String] == ["Merge https://github.com/a/b/pull/7 now?": "Yes"], "a question with a link keeps its own text as the key")
 
     let rule: JSON = ["type": "addRules", "behavior": "allow", "rules": [["toolName": "Bash", "ruleContent": "ls *"]]]
     let p: JSON = ["tool_name": "Bash", "tool_input": ["command": "ls"], "permission_suggestions": [rule]]
@@ -222,6 +260,12 @@ func selftest() -> Int32 {
     for bad in [#"superpopup notify "$(rm -rf x)""#, #"superpopup notify "a"; rm x"#, "superpopup notify \"a\"\nrm x", "superpopup notify \"`id`\"", "superpopup notify 'a' && id", "superpopup notify \"a\"\n"] {
         check(!own(bad), "not auto-allowed: \(bad)")
     }
+
+    let (said, links) = splitLinks("Pull request 571 is green: https://github.com/acme-co/x/pull/571 and TICKET-9 https://teams.atlassian.net/browse/TICKET-9.")
+    check(said == "Pull request 571 is green and TICKET-9.", "sentence without links: \(said)")
+    check(links.map(\.label) == ["#571", "TICKET-9"], "link labels: \(links.map(\.label))")
+    check(splitLinks("Nothing to open.").1.isEmpty, "no links")
+    check(own(#"superpopup notify "PR 12 is green." "https://github.com/a/b/pull/12""#), "own notify with a link")
 
     func use(_ id: String) -> String { #"{"message":{"content":[{"type":"tool_use","id":"\#(id)","name":"Bash","input":{"command":"ls"}}]}}"# }
     func result(_ id: String) -> String { #"{"message":{"content":[{"type":"tool_result","tool_use_id":"\#(id)"}]}}"# }
