@@ -40,10 +40,11 @@ A question or a sentence over its length is not shown. It comes back to you once
 Whatever follows "The user replied from the popup:" (a hook message) or "The user said no and replied:" (a denied permission) was typed by the user in the popup. Treat it as their own message and act on it.
 """
 
-/// Text over its length goes back to Claude to be rewritten, but never twice in a row: the next try is shown whatever
-/// its length, so a question can come late and never gets lost. A script's sentence has nobody to rewrite it and is never sent back.
-func sendsBack(_ note: String?, _ session: String) -> Bool {
-    let key = "sentback." + session, before = store.bool(forKey: key)
+/// Text over its length goes back to Claude to be rewritten, but never twice in a row: the next try of that kind (a question,
+/// a sentence) is shown whatever its length, so a question can come late and never gets lost. A script's sentence has nobody
+/// to rewrite it and is never sent back.
+func sendsBack(_ note: String?, _ kind: String, _ session: String) -> Bool {
+    let key = "sentback.\(kind)." + session, before = store.bool(forKey: key)
     let back = note != nil && !before
     if back != before { save(key, back ? true : nil) }
     return back
@@ -56,10 +57,11 @@ func runHook() {
     let cwd = input["cwd"] as? String ?? FileManager.default.currentDirectoryPath
 
     if event == "UserPromptSubmit" || event == "SessionEnd" {
+        // A text sent back and never tried again: the next turn, typed or not, starts with its chance intact.
+        for kind in ["question", "sentence"] { save("sentback.\(kind)." + session, nil) }
         // A finished background task comes in as a prompt too. Nobody typed it: the popups and the sentence stay.
         if event == "UserPromptSubmit", (input["prompt"] as? String ?? "").hasPrefix("<task-notification>") { return }
         save("pending." + session, nil)
-        save("sentback." + session, nil)   // a text sent back and never tried again: the next turn starts with its chance intact
         if event == "SessionEnd" { save("bypass." + session, nil) }
         DistributedNotificationCenter.default().postNotificationName(closeNote, object: session, userInfo: nil, deliverImmediately: true)
         return
@@ -74,7 +76,7 @@ func runHook() {
         let asks = questionAsks(input)
         if asks.isEmpty { return }
         let note = longQuestion(asks)
-        if sendsBack(note, session) {
+        if sendsBack(note, "question", session) {
             return emit(["hookSpecificOutput": ["hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": note!] as JSON])
         }
         show(Popup(asks: asks, cwd: cwd, session: session) { emit(questionOutput(input, asks: asks, replies: $0)) })
@@ -112,7 +114,7 @@ func notify(_ text: String) {
     if text.isEmpty || env["SUPERPOPUP"] == "0" || isMuted([cwd]) { return }
     if let session = env["CLAUDE_CODE_SESSION_ID"], !unattended {
         let note = longSentence(text)
-        if sendsBack(note, session) { FileHandle.standardError.write(Data((note! + "\n").utf8)); exit(1) }
+        if sendsBack(note, "sentence", session) { FileHandle.standardError.write(Data((note! + "\n").utf8)); exit(1) }
         save("pending." + session, text)          // the Stop hook shows it when the turn really ends
     } else {                                      // scheduled job, script, headless run: nobody to reply to
         let p = Process()

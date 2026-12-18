@@ -51,6 +51,10 @@ SUPERPOPUP_KEYS="click 1";                    ok "and is shown the second time" 
 NEW='{'$base',"hook_event_name":"UserPromptSubmit"}'   # sent back and never asked again: the next turn starts with its chance intact
 SUPERPOPUP_KEYS="esc"; hook <<<"$QL" >/dev/null; hook <<<"$NEW"
 ok "a new prompt gives the chance to rewrite back" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput.permissionDecision')" deny
+hook <<<"$NOTE";                              ok "and so does a finished background task" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput.permissionDecision')" deny
+hook <<<"$NEW"
+CLAUDE_CODE_SESSION_ID=test $bin notify "$twenty" 2>/dev/null
+SUPERPOPUP_KEYS="esc";                        ok "a sentence sent back leaves the question its own chance" "$(hook <<<"$QL" | jq -r '.hookSpecificOutput.permissionDecision')" deny
 hook <<<"$NEW"
 CLAUDE_CODE_SESSION_ID=test $bin notify "$twenty" 2>/tmp/superpopup-test.note; rc=$?
 ok "a long sentence goes back" "$rc $(grep -c 'at most 15 words' /tmp/superpopup-test.note)" '1 1'
