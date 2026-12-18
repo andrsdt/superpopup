@@ -326,7 +326,7 @@ func presentNotch(_ popup: Popup, folded: Bool = false, onDetach: @escaping () -
     func show() { panel.makeKeyAndOrderFront(nil); goLive() }
     state.onChange = { minimized in
         if minimized {
-            popup.live = false
+            popup.live = false   // parked: no clicks and no keys reach it, esc included, until a click on the ears opens it again
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {   // once the island has folded down to the ears
                 guard state.minimized else { return }
                 bar.orderFrontRegardless(); panel.orderOut(nil)        // the bar first, so there is no gap
@@ -393,7 +393,8 @@ final class Presenter {
         card.ignoresMouseEvents = true
         let n = notch ?? makeNotch(folded: true)   // made ahead, unless the click came at once
         notch = n
-        save("notch.minimized", nil)       // docking opens it; an island made folded already has the flag off in memory
+        if n.state.minimized { n.state.minimized = false }   // docking opens it, whatever it was left as
+        save("notch.minimized", nil)
         n.panel.alphaValue = 1; n.show()   // in the notch, not open yet
         card.level = overMenuBar; card.orderFrontRegardless()   // over the menu bar on its way up; the island is above it
         let far = hypot(card.frame.midX - n.panel.frame.midX, card.frame.maxY - n.panel.frame.maxY)
