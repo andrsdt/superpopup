@@ -59,11 +59,12 @@ func runHook() {
     let cwd = input["cwd"] as? String ?? FileManager.default.currentDirectoryPath
 
     if event == "UserPromptSubmit" || event == "SessionEnd" {
-        // A text sent back and never tried again: the next turn, typed or not, starts with its chance intact.
-        for kind in ["question", "sentence"] { save("sentback.\(kind)." + session, nil) }
         // A finished background task comes in as a prompt too. Nobody typed it: the popups and the sentence stay.
+        // So do the marks below: it can land between a text going back and its rewrite, and that rewrite must be shown.
         if event == "UserPromptSubmit", (input["prompt"] as? String ?? "").hasPrefix("<task-notification>") { return }
         save("pending." + session, nil)
+        // A text sent back and never tried again: what the user types next starts with the chance to rewrite intact.
+        for kind in ["question", "sentence"] { save("sentback.\(kind)." + session, nil) }
         if event == "SessionEnd" { save("bypass." + session, nil) }
         DistributedNotificationCenter.default().postNotificationName(closeNote, object: session, userInfo: nil, deliverImmediately: true)
         return
