@@ -49,6 +49,7 @@ final class Popup: ObservableObject {
         if ask.options.isEmpty && !ask.isPermission && asks.count == 1 { dismiss() }
     }
 
+    /// The queue lock is held until the process exits, on purpose: the next popup comes once this one has left the screen.
     func close() {
         guard !closing else { return }
         closing = true; live = false
@@ -378,7 +379,7 @@ var waitingFile: String?
 func pendingCount() -> Int {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: tempDir)) ?? []
     return names.reduce(0) { sum, name in
-        guard name.hasPrefix("superpopup.waiting."), let pid = pid_t(name.dropFirst(19)) else { return sum }
+        guard name.hasPrefix("superpopup.waiting."), let pid = pid_t(name.dropFirst(19)) else { return sum }   // 19: the prefix's length
         guard kill(pid, 0) == 0 else { unlink(tempDir + name); return sum }
         return sum + max(1, Int((try? String(contentsOfFile: tempDir + name, encoding: .utf8)) ?? "") ?? 1)
     }
