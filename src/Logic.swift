@@ -98,6 +98,27 @@ func questionOutput(_ input: JSON, asks: [Ask], replies: [Reply]) -> JSON {
     return ["hookSpecificOutput": ["hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": updated] as JSON]
 }
 
+// MARK: Length
+
+/// The popup is read at a glance, so what Claude writes for it has a length in words. The instruction states both numbers.
+let questionWords = 20, sentenceWords = 15
+
+/// The words the popup would show: the text without its links, which become buttons.
+func words(_ text: String) -> Int { splitLinks(text).0.split(whereSeparator: \.isWhitespace).count }
+
+/// What Claude reads when its question goes back to be rewritten. nil: every question fits.
+func longQuestion(_ asks: [Ask]) -> String? {
+    guard let n = asks.map({ words($0.body) }).max(), n > questionWords else { return nil }
+    return "Superpopup did not show this: at \(n) words the question is too long to read at a glance. Say what you found in your message, then ask again in one plain sentence of at most \(questionWords) words that names the decision."
+}
+
+/// The same for the sentence of `superpopup notify`.
+func longSentence(_ text: String) -> String? {
+    let n = words(text)
+    guard n > sentenceWords else { return nil }
+    return "Superpopup did not keep this: at \(n) words the sentence is too long to read at a glance. Run it again with one plain sentence of at most \(sentenceWords) words: only what waits on the user."
+}
+
 // MARK: Permissions
 
 enum Choice { case allow(echo: JSON?), always(JSON), bypass, deny }
@@ -241,6 +262,13 @@ func selftest() -> Int32 {
     let linked: JSON = ["tool_input": ["questions": [["question": "Merge https://github.com/a/b/pull/7 now?", "options": [["label": "Yes"], ["label": "No"]]]]]]
     let linkedOut = questionOutput(linked, asks: questionAsks(linked), replies: [.picked([0])])
     check(dig(linkedOut, "hookSpecificOutput", "updatedInput", "answers") as? [String: String] == ["Merge https://github.com/a/b/pull/7 now?": "Yes"], "a question with a link keeps its own text as the key")
+
+    let twenty = Array(repeating: "word", count: questionWords).joined(separator: " ")
+    func asking(_ text: String) -> [Ask] { questionAsks(["tool_input": ["questions": [["question": "Which?"], ["question": text]]]]) }
+    check(words("Merge https://github.com/a/b/pull/7 now?") == 2, "a link is not a word")
+    check(longQuestion(asking(twenty)) == nil, "a question at the limit fits")
+    check(longQuestion(asking(twenty + " more?"))?.contains("at \(questionWords + 1) words") == true, "the longest question decides, and the note says its length")
+    check(longSentence(twenty) != nil && longSentence("Pull request 12 is green and waits on your review. https://github.com/a/b/pull/12") == nil, "a sentence has its own length")
 
     let rule: JSON = ["type": "addRules", "behavior": "allow", "rules": [["toolName": "Bash", "ruleContent": "ls *"]]]
     let p: JSON = ["tool_name": "Bash", "tool_input": ["command": "ls"], "permission_suggestions": [rule]]
