@@ -138,21 +138,46 @@ struct Keycap: View {
 final class Waiting: ObservableObject {
     static let shared = Waiting()
     @Published var count = max(1, pendingCount())
+    @Published private(set) var arrivals = 0   // one more each time a new ask comes in: what the bump and the ping play on
+    private(set) var arrived = Date.distantPast
     init() { Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() } }
-    func refresh() { count = max(1, pendingCount()) }
+    func refresh() {
+        let n = max(1, pendingCount())
+        if n > count { arrivals += 1; arrived = Date() }
+        count = n
+    }
+}
+
+/// A ring that leaves the orange dot once when a new ask comes in. At rest it is not there.
+private struct Ping: View {
+    let trigger: Int
+    var body: some View {
+        Circle().stroke(accent, lineWidth: 1.5)
+            .keyframeAnimator(initialValue: Ring(), trigger: trigger) { c, r in c.scaleEffect(r.scale).opacity(r.opacity) } keyframes: { _ in
+                KeyframeTrack(\.scale) { MoveKeyframe(1); CubicKeyframe(3.2, duration: 0.7) }
+                KeyframeTrack(\.opacity) { MoveKeyframe(0.9); LinearKeyframe(0, duration: 0.7) }
+            }
+            .allowsHitTesting(false)
+    }
+    struct Ring { var scale: CGFloat = 1, opacity = 0.0 }
 }
 
 /// The orange dot and that number: on the minimized notch, and on an open popup while more than one is owed.
 struct Count: View {
     @ObservedObject private var waiting = Waiting.shared
     var pulse = false, k: CGFloat = 1
+    @State private var ping = 0
     var body: some View {
         HStack(spacing: 5 * k) {
             Image(systemName: "circle.fill").font(.system(size: 7 * k)).foregroundStyle(accent).symbolEffect(.pulse, isActive: pulse)
+                .overlay { Ping(trigger: ping) }
             Text("\(waiting.count)").font(.system(size: 12 * k, weight: .semibold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(.white).contentTransition(.numericText())
         }
         .animation(.smooth, value: waiting.count)
+        .onChange(of: waiting.arrivals) { ping += 1 }
+        // Shown because of that ask (an open popup shows the count from two up): it pings as it comes in.
+        .onAppear { if Date().timeIntervalSince(waiting.arrived) < 1 { ping += 1 } }
         .accessibilityElement(children: .combine).accessibilityLabel("\(waiting.count) waiting on you")
         .help("Answers waiting on you, this one included")
     }

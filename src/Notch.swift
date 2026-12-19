@@ -15,6 +15,7 @@ private let earWidth: CGFloat = 46                          // minimized: what s
 final class NotchState: ObservableObject {
     @Published var minimized = store.bool(forKey: "notch.minimized")
     @Published var leaving = false
+    @Published var tucked = false   // minimized and just come in: the ears are still inside the notch, about to widen out
     var onChange: (Bool) -> Void = { _ in }
     func set(minimized m: Bool) {
         guard m != minimized else { return }
@@ -112,6 +113,16 @@ struct Ears: View {
     }
 }
 
+/// A new ask came in while this one is on screen: the island swells a little and settles.
+struct Bump: ViewModifier {
+    @ObservedObject private var waiting = Waiting.shared
+    func body(content: Content) -> some View {
+        content.keyframeAnimator(initialValue: CGFloat(1), trigger: waiting.arrivals) { c, s in c.scaleEffect(s, anchor: .top) } keyframes: { _ in
+            KeyframeTrack { SpringKeyframe(1.05, duration: 0.14, spring: .snappy); SpringKeyframe(1, duration: 0.4, spring: .bouncy) }
+        }
+    }
+}
+
 /// The minimized island on its own small window, drawn exactly like the open window's folded state,
 /// so swapping one window for the other shows nothing.
 struct NotchBar: View {
@@ -119,7 +130,10 @@ struct NotchBar: View {
     let notch: NotchGeometry
     var body: some View {
         Ears(notch: notch)
+            .opacity(state.tucked ? 0 : 1).blur(radius: state.tucked ? 6 : 0)
+            .frame(width: state.tucked ? notch.size.width : notch.size.width + 2 * earWidth)
             .background(.black).clipShape(NotchShape(top: 6, bottom: 12))
+            .modifier(Bump())
             .contentShape(Rectangle()).onTapGesture { state.set(minimized: false) }
             .help("Claude Code is waiting on you. Click to open.")
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -135,30 +149,36 @@ struct NotchView: View {
     let maxContent: CGFloat
     var onDetach: () -> Void = {}
     @State private var open = false
+    @State private var wide = false   // opening: out of the notch sideways first, then down, like the Dynamic Island
     @State private var contentHeight: CGFloat = 0
     @FocusState private var focused: Bool
 
     var body: some View {
         let shown = open && !popup.closing && !state.leaving
         let expanded = shown && !state.minimized, compact = shown && state.minimized
+        let widened = expanded || (wide && !popup.closing && !state.leaving && !state.minimized)
         content
             .frame(width: islandWidth, alignment: .top)
             .fixedSize(horizontal: false, vertical: true)
             .opacity(expanded ? 1 : 0).blur(radius: expanded ? 0 : 10).scaleEffect(expanded ? 1 : 0.86, anchor: .top)
             .allowsHitTesting(expanded)
             .overlay(alignment: .top) { Ears(notch: notch).opacity(compact ? 1 : 0).blur(radius: compact ? 0 : 6) }
-            .frame(width: expanded ? islandWidth : compact ? notch.size.width + 2 * earWidth : notch.size.width,
+            .frame(width: widened ? islandWidth : compact ? notch.size.width + 2 * earWidth : notch.size.width,
                    height: expanded ? nil : notch.size.height, alignment: .top)
             .background(.black)
             .contentShape(Rectangle())
             .onTapGesture { if compact { state.set(minimized: false) } }
             .clipShape(NotchShape(top: expanded ? 12 : 6, bottom: expanded ? 24 : 12))
+            .modifier(Bump())
             .shadow(color: .black.opacity(expanded ? 0.45 : 0), radius: 26, y: 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .environment(\.colorScheme, .dark)
             .onAppear {
                 focused = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { withAnimation(.spring(response: 0.5, dampingFraction: 0.68)) { open = true } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { wide = true }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { withAnimation(.spring(response: 0.5, dampingFraction: 0.68)) { open = true } }
+                }
             }
             .animation(.spring(response: 0.36, dampingFraction: 0.9), value: popup.closing)
             .animation(.spring(response: state.leaving ? 0.26 : 0.17, dampingFraction: 0.9), value: state.leaving)   // opens from a dock a little faster than it folds
@@ -299,6 +319,7 @@ func presentNotch(_ popup: Popup, folded: Bool = false, onDetach: @escaping () -
     let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     panel.popup = popup; panel.fixed = true
     let state = NotchState()
+    state.tucked = state.minimized && !folded   // before the bar is drawn, so its first frame is inside the notch
     #if TESTING
     testNotch = state
     #endif
@@ -337,7 +358,10 @@ func presentNotch(_ popup: Popup, folded: Bool = false, onDetach: @escaping () -
         }
     }
     if folded { state.minimized = false; state.leaving = true; host.layoutSubtreeIfNeeded() }   // docking opens it
-    else if state.minimized { bar.orderFrontRegardless() } else { show() }
+    else if state.minimized {   // the ears widen out of the notch
+        bar.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { withAnimation(.spring(response: 0.5, dampingFraction: 0.68)) { state.tucked = false } }
+    } else { show() }
     return NotchWindows(panel: panel, bar: bar, state: state, show: show)
 }
 
