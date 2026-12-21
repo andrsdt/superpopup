@@ -138,21 +138,46 @@ struct Keycap: View {
 final class Waiting: ObservableObject {
     static let shared = Waiting()
     @Published var count = max(1, pendingCount())
+    @Published private(set) var arrivals = 0   // one more each time a new ask comes in: what the bump and the ping play on
+    private(set) var arrived = Date.distantPast
     init() { Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() } }
-    func refresh() { count = max(1, pendingCount()) }
+    func refresh() {
+        let n = max(1, pendingCount())
+        if n > count { arrivals += 1; arrived = Date() }
+        count = n
+    }
+}
+
+/// A ring that leaves the orange dot once when a new ask comes in. At rest it is not there.
+private struct Ping: View {
+    let trigger: Int
+    var body: some View {
+        Circle().stroke(accent, lineWidth: 1.5)
+            .keyframeAnimator(initialValue: Ring(), trigger: trigger) { c, r in c.scaleEffect(r.scale).opacity(r.opacity) } keyframes: { _ in
+                KeyframeTrack(\.scale) { MoveKeyframe(1); CubicKeyframe(3.2, duration: 0.7) }
+                KeyframeTrack(\.opacity) { MoveKeyframe(0.9); LinearKeyframe(0, duration: 0.7) }
+            }
+            .allowsHitTesting(false)
+    }
+    struct Ring { var scale: CGFloat = 1, opacity = 0.0 }
 }
 
 /// The orange dot and that number: on the minimized notch, and on an open popup while more than one is owed.
 struct Count: View {
     @ObservedObject private var waiting = Waiting.shared
     var pulse = false, k: CGFloat = 1
+    @State private var ping = 0
     var body: some View {
         HStack(spacing: 5 * k) {
             Image(systemName: "circle.fill").font(.system(size: 7 * k)).foregroundStyle(accent).symbolEffect(.pulse, isActive: pulse)
+                .overlay { Ping(trigger: ping) }
             Text("\(waiting.count)").font(.system(size: 12 * k, weight: .semibold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(.white).contentTransition(.numericText())
         }
         .animation(.smooth, value: waiting.count)
+        .onChange(of: waiting.arrivals) { ping += 1 }
+        // Shown because of that ask (an open popup shows the count from two up): it pings as it comes in.
+        .onAppear { if Date().timeIntervalSince(waiting.arrived) < 1 { ping += 1 } }
         .accessibilityElement(children: .combine).accessibilityLabel("\(waiting.count) waiting on you")
         .help("Answers waiting on you, this one included")
     }
@@ -281,26 +306,30 @@ struct PopupView: View {
             .modifier(Block(fill: Color(0x1f1e1e), radius: 18.s))
 
             VStack(spacing: 0.s) {
-                TextField("", text: $popup.text, prompt: Text(placeholder).foregroundColor(Color(0x9b9a9a)), axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 10.5.s)).foregroundStyle(.white).lineLimit(1...3)
-                    .focused($focused).disabled(!ask.canReply)
-                    .padding(.horizontal, 18.5.s).padding(.top, 15.s).frame(maxHeight: .infinity, alignment: .top)
+                // Nothing to answer (a popup no session waits on): no field, the block is just the bar.
+                if ask.canReply {
+                    TextField("", text: $popup.text, prompt: Text(placeholder).foregroundColor(Color(0x9b9a9a)), axis: .vertical)
+                        .textFieldStyle(.plain).font(.system(size: 10.5.s)).foregroundStyle(.white).lineLimit(1...3)
+                        .focused($focused)
+                        .padding(.horizontal, 18.5.s).padding(.top, 15.s).frame(maxHeight: .infinity, alignment: .top)
+                }
                 HStack(spacing: 5.s) {
                     Text("Claude Code").foregroundStyle(Color(0x8b8b8a)).lineLimit(1)
                     Spacer()
                     Button { popup.dismiss() } label: { HStack(spacing: 5.s) { Text("Dismiss").foregroundStyle(Color(0x8b8b8a)).fixedSize(); Text("esc").font(.system(size: 8.s, weight: .semibold)).foregroundStyle(Color(0xdededd))
                         .padding(.leading, 2.5.s).frame(width: 25.s, height: 15.s, alignment: .leading)
                         .background(Color(0x4f4f4f), in: RoundedRectangle(cornerRadius: 3.5.s, style: .continuous)) } }
-                    Button { popup.send() } label: { HStack(spacing: 5.s) { Text("Send").fixedSize().foregroundStyle(Color(popup.pending == nil ? 0x5a5a59 : 0xdededd)); Image(systemName: "return").font(.system(size: 7.5.s, weight: .semibold))
+                    if ask.canReply { Button { popup.send() } label: { HStack(spacing: 5.s) { Text("Send").fixedSize().foregroundStyle(Color(popup.pending == nil ? 0x5a5a59 : 0xdededd)); Image(systemName: "return").font(.system(size: 7.5.s, weight: .semibold))
                         .foregroundStyle(Color(popup.pending == nil ? 0x7a7a79 : 0xdededd)).frame(width: 15.s, height: 15.s)
                         .background(Color(popup.pending == nil ? 0x383837 : 0x4f4f4f), in: RoundedRectangle(cornerRadius: 3.5.s, style: .continuous)) } }
-                        .padding(.leading, 5.s)
+                        .padding(.leading, 5.s) }
                 }
                 .buttonStyle(.plain).font(.system(size: 10.5.s)).padding(.leading, 12.s).padding(.trailing, 10.s).frame(height: 30.s)
                 .background(.black.opacity(0.2), in: UnevenRoundedRectangle(topLeadingRadius: 5.s, bottomLeadingRadius: 13.s, bottomTrailingRadius: 13.s, topTrailingRadius: 5.s, style: .continuous))
                 .padding(.horizontal, 6.s).padding(.bottom, 5.s)
             }
-            .frame(height: 104.s).modifier(Block(fill: Color(0x191818), radius: 18.s, rim: false, tint: 0.74))
+            .padding(.top, ask.canReply ? 0 : 6.s)
+            .frame(height: ask.canReply ? 104.s : nil).modifier(Block(fill: Color(0x191818), radius: 18.s, rim: false, tint: 0.74))
         }
         .frame(width: 359.5.s)
         .padding(shadowPad).fixedSize().environment(\.colorScheme, .dark)
@@ -312,7 +341,6 @@ struct PopupView: View {
     }
 
     private var placeholder: String {
-        if !popup.ask.canReply { return "Nothing to answer here." }
         if popup.ask.multi { return "Reply with numbers (e.g. 1,3) or type your answer." }
         return popup.ask.options.isEmpty ? "Type what you want changed." : "Reply with a number (e.g. 1) or type your answer."
     }
