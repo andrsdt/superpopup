@@ -45,6 +45,7 @@ It waits for a pause in your typing before it opens, so a stray key never approv
 
 - **Mute a folder:** `/superpopup off`. Everywhere: `SUPERPOPUP=0`.
 - **From your own scripts:** `bin/superpopup notify "Backup finished"`.
+- **Links reuse the tab** that already has the page, in Chrome, Edge, Brave and Vivaldi. macOS asks once to let your terminal or Claude control the browser; say no and links open in a new tab.
 - **Private:** runs on your Mac and makes no network calls.
 - **Build it yourself:** `./build.sh` (needs Xcode).
 - **Uninstall:** `claude plugin uninstall superpopup@superpopup`
