@@ -39,6 +39,8 @@ Not on every turn. Several sessions waiting? One popup at a time.
 | Type, <kbd>↵</kbd> | Answer in your own words |
 | <kbd>esc</kbd> | Dismiss and answer in the terminal |
 
+The speech bubble button takes you to the conversation that is asking, to answer there. In a terminal or an editor it brings that app forward.
+
 It waits for a pause in your typing before it opens, so a stray key never approves anything.
 
 ## Good to know

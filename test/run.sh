@@ -38,6 +38,16 @@ CLAUDE_CODE_SESSION_ID=test $bin notify "All green."; SUPERPOPUP_KEYS="type ship
 ok "reply wakes the session" "$rc $(grep replied /tmp/superpopup-test.err)" "2 The user replied from the popup: ship it"
 CLAUDE_CODE_SESSION_ID=test $bin notify "Pull request 7 is green. https://github.com/a/b/pull/7"; SUPERPOPUP_KEYS="link;wait 0.5;type merged;return"; hook <<<"$STOP"; rc=$?
 ok "a link opens and the popup stays" "$rc $(grep -c 'opened=https://github.com/a/b/pull/7' /tmp/superpopup-test.err) $(grep -c 'popup: merged' /tmp/superpopup-test.err)" "2 1 1"
+
+# to the conversation: it opens, and the popup goes without an answer
+desk() { CLAUDE_CODE_ENTRYPOINT=claude-desktop CLAUDE_CODE_HOST_SESSION_ID=local_12ab hook; }
+opened() { grep -o 'opened=.*' /tmp/superpopup-test.err; }
+SUPERPOPUP_KEYS="open;wait 60"; ok "to the conversation, with no answer" "$(desk <<<"$Q1"; echo "$? $(opened)")" '0 opened=claude://code/continue?session=local_12ab'
+SUPERPOPUP_KEYS="open;wait 60"; ok "to the conversation from a permission" "$(desk <<<"$P"; echo "$? $(opened)")" '0 opened=claude://code/continue?session=local_12ab'
+export __CFBundleIdentifier=com.apple.finder   # always running, for a run with no app above it
+SUPERPOPUP_KEYS="open;wait 60"; ok "outside the Claude app, to the app it runs in" "$(hook <<<"$Q1"; echo "$? $(opened | grep -c '^opened=file:.*\.app/$')")" '0 1'
+SUPERPOPUP_KEYS="open;wait 0.5;esc"; perl -e 'alarm 15; exec @ARGV' $bin show "Nobody asks." 2>/tmp/superpopup-test.err; ok "no session, no conversation to open" "$? $(opened)" '0 '
+
 CLAUDE_CODE_SESSION_ID=test $bin notify "Stale."; hook <<<'{'$base',"hook_event_name":"UserPromptSubmit"}'; SUPERPOPUP_KEYS="esc"; hook <<<"$STOP"; ok "a new prompt drops the old sentence" "$(grep -c key= /tmp/superpopup-test.err)" 0
 
 NOTE='{'$base',"hook_event_name":"UserPromptSubmit","prompt":"<task-notification>\n<task-id>x</task-id>"}'   # how a finished background task arrives
