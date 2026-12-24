@@ -43,12 +43,22 @@ final class Popup: ObservableObject {
     func send() { if live, let r = pending { finish(r) } }
     func dismiss() { if live { close() } }
     /// Opens a link in the browser and leaves the popup as it is. Looking at the link is not an answer: he may still want to give one.
-    func open(_ link: Link) {
+    func open(_ link: Link) { launch(link.url) }
+
+    /// The conversation that is asking, or nil: no session behind the popup, or no app to go to.
+    lazy var conversation: URL? = orphan || session.isEmpty ? nil : conversationURL(env, host: hostApp())
+    /// Goes there to answer, so the popup goes too: Claude Code asks there only once the hook has ended without an answer.
+    func openConversation() {
+        guard live, let url = conversation else { return }
+        launch(url)   // returns once the system has the request, so the exit that follows does not lose it
+        close()
+    }
+
+    private func launch(_ url: URL) {
         #if TESTING
-        if env["SUPERPOPUP_KEYS"] != nil { FileHandle.standardError.write(Data("opened=\(link.url)\n".utf8)) } else { NSWorkspace.shared.open(link.url) }   // a scripted run opens no browser
-        #else
-        NSWorkspace.shared.open(link.url)
+        if env["SUPERPOPUP_KEYS"] != nil { return FileHandle.standardError.write(Data("opened=\(url)\n".utf8)) }   // a scripted run opens nothing
         #endif
+        NSWorkspace.shared.open(url)
     }
 
     /// The queue lock is held until the process exits, on purpose: the next popup comes once this one has left the screen.
@@ -262,6 +272,13 @@ struct PopupView: View {
                 if waiting.count > 1 {
                     Count(k: 0.8.s).padding(.horizontal, 10.s).frame(height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 14.25.s))
                 }
+                if popup.conversation != nil {
+                    Button { popup.openConversation() } label: {
+                        Image(systemName: "bubble.left").font(.system(size: 10.s, weight: .medium)).foregroundStyle(Color(0xdededd))
+                            .frame(width: 28.5.s, height: 28.5.s).modifier(Block(fill: Color(0x1f1e1e), radius: 14.25.s))
+                    }
+                    .buttonStyle(.plain).focusEffectDisabled().help("Answer in the conversation").accessibilityLabel("Open the conversation")
+                }
                 if let onDock {
                     Button(action: onDock) {
                         Image(systemName: "menubar.rectangle").font(.system(size: 10.s, weight: .medium)).foregroundStyle(Color(0xdededd))
@@ -409,6 +426,19 @@ private func started(_ pid: pid_t) -> Date? {
     var info = proc_bsdinfo()
     guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 else { return nil }
     return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6)
+}
+
+/// The app this session runs in: the first one up the parent processes. Under tmux they end at its server, so there the app
+/// that started it, from the environment. Not that one first: VS Code opened with `code .` can carry the terminal's.
+private func hostApp() -> URL? {
+    var pid = getppid()
+    while pid > 1 {
+        if let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular { return app.bundleURL }
+        var info = proc_bsdshortinfo()   // the short one: it also reads `login`, which is root's
+        guard proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdshortinfo>.size)) > 0 else { break }
+        pid = pid_t(info.pbsi_ppid)
+    }
+    return env["__CFBundleIdentifier"].flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first?.bundleURL }
 }
 
 /// The live popups, on screen or queued, each with the moment it asked: its file's birth. A file is swept when its
@@ -588,6 +618,7 @@ enum Script {
             switch p.first {
             case "wait": at += Double(p[1])!
             case "link": DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.open(popup.ask.links[0]) }; at += 0.3
+            case "open": DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.openConversation() }; at += 0.3
             case "count": DispatchQueue.main.asyncAfter(deadline: .now() + at) { FileHandle.standardError.write(Data("count=\(Waiting.shared.count)\n".utf8)) }
             // Without the keyboard (SUPERPOPUP_NOKEY) the text is set, not typed: whoever is typing elsewhere keeps their keys.
             case "type": for c in p[1] { if quiet { DispatchQueue.main.asyncAfter(deadline: .now() + at) { popup.text.append(c) } } else { key(String(c), 0) }; at += 0.06 }
