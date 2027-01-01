@@ -47,6 +47,16 @@ func linkLabel(_ url: URL) -> String {
     return host
 }
 
+/// Where the conversation behind a popup is. The Claude app opens it by its own id; anywhere else, `host`, the app it runs in, is
+/// all there is to bring forward: a terminal has no way to name one of its tabs.
+/// The link is undocumented: read in the Claude app 19.56994, whose own Dock menu uses it. Its sibling /needs-input opens another
+/// conversation when this one is not marked as waiting, and claude://resume may offer to import the session.
+func conversationURL(_ env: [String: String], host: URL?) -> URL? {
+    guard env["CLAUDE_CODE_ENTRYPOINT"] == "claude-desktop", let id = env["CLAUDE_CODE_HOST_SESSION_ID"],
+          id.range(of: #"\Alocal_[A-Za-z0-9-]{1,64}\z"#, options: .regularExpression) != nil else { return host }
+    return URL(string: "claude://code/continue?session=" + id)
+}
+
 enum Reply: Equatable {
     case picked([Int])          // zero-based option indexes
     case text(String)
@@ -95,7 +105,7 @@ func questionOutput(_ input: JSON, asks: [Ask], replies: [Reply]) -> JSON {
         }
     }
     updated["answers"] = answers
-    return ["hookSpecificOutput": ["hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": updated] as JSON]
+    return ["hookSpecificOutput": ["hookEventName": "PermissionRequest", "decision": ["behavior": "allow", "updatedInput": updated] as JSON] as JSON]
 }
 
 // MARK: Length
@@ -208,7 +218,7 @@ func isOwnNotify(_ input: JSON) -> Bool {
 
 // MARK: Answered in the terminal
 
-/// Claude Code does not tell a permission hook that the user said yes in the terminal.
+/// Claude Code does not tell a permission hook that the user said yes, or answered the question, in the terminal.
 /// The transcript does: the tool call gets a result. Feed it new lines, it says when that happened.
 /// ponytail: the result lands when the tool ends, so a long command keeps a stale popup until then (esc closes it).
 struct TranscriptWatch {
@@ -218,7 +228,14 @@ struct TranscriptWatch {
 
     init(_ input: JSON) {
         tool = input["tool_name"] as? String ?? ""
-        args = (input["tool_input"] as? JSON ?? [:]) as NSDictionary
+        args = Self.known(tool, input["tool_input"] as? JSON ?? [:])
+    }
+
+    /// What tells one call from another. A question goes by its text: the hook gets it with the fields Claude left out filled in
+    /// (multiSelect), the transcript has it as Claude wrote it.
+    private static func known(_ tool: String, _ args: JSON) -> NSDictionary {
+        guard tool == "AskUserQuestion" else { return args as NSDictionary }
+        return ["questions": (args["questions"] as? [JSON] ?? []).map { $0["question"] as? String ?? "" }]
     }
 
     mutating func answered(after lines: [String]) -> Bool {
@@ -227,7 +244,7 @@ struct TranscriptWatch {
                   let blocks = (row["message"] as? JSON)?["content"] as? [JSON] else { continue }
             for b in blocks {
                 if b["type"] as? String == "tool_use", b["name"] as? String == tool, let id = b["id"] as? String,
-                   args.isEqual(to: b["input"] as? JSON ?? [:]) { open.insert(id) }
+                   args == Self.known(tool, b["input"] as? JSON ?? [:]) { open.insert(id) }
                 if b["type"] as? String == "tool_result", let id = b["tool_use_id"] as? String { open.remove(id) }
             }
         }
@@ -256,12 +273,12 @@ func selftest() -> Int32 {
     check(parseReply("", toggled: [1], ask: asks[1]) == .picked([1]), "multi toggles")
     check(parseReply("hey", toggled: [1], ask: asks[1]) == .mixed([1], "hey"), "multi plus text")
     let out = questionOutput(q, asks: asks, replies: [.text("neither"), .picked([0, 2])])
-    let answers = dig(out, "hookSpecificOutput", "updatedInput", "answers") as? [String: String]
+    let answers = dig(out, "hookSpecificOutput", "decision", "updatedInput", "answers") as? [String: String]
     check(answers == ["Which?": "neither", "Many?": "X, Z"], "answers")
-    check((dig(out, "hookSpecificOutput", "updatedInput", "questions") as? [JSON])?.count == 2, "questions echoed")
+    check((dig(out, "hookSpecificOutput", "decision", "updatedInput", "questions") as? [JSON])?.count == 2, "questions echoed")
     let linked: JSON = ["tool_input": ["questions": [["question": "Merge https://github.com/a/b/pull/7 now?", "options": [["label": "Yes"], ["label": "No"]]]]]]
     let linkedOut = questionOutput(linked, asks: questionAsks(linked), replies: [.picked([0])])
-    check(dig(linkedOut, "hookSpecificOutput", "updatedInput", "answers") as? [String: String] == ["Merge https://github.com/a/b/pull/7 now?": "Yes"], "a question with a link keeps its own text as the key")
+    check(dig(linkedOut, "hookSpecificOutput", "decision", "updatedInput", "answers") as? [String: String] == ["Merge https://github.com/a/b/pull/7 now?": "Yes"], "a question with a link keeps its own text as the key")
 
     let twenty = Array(repeating: "word", count: questionWords).joined(separator: " ")
     func asking(_ text: String) -> [Ask] { questionAsks(["tool_input": ["questions": [["question": "Which?"], ["question": text]]]]) }
@@ -295,12 +312,26 @@ func selftest() -> Int32 {
     check(splitLinks("Nothing to open.").1.isEmpty, "no links")
     check(own(#"superpopup notify "PR 12 is green." "https://github.com/a/b/pull/12""#), "own notify with a link")
 
+    let app = URL(fileURLWithPath: "/Applications/Some.app")
+    func place(_ id: String?, _ entry: String = "claude-desktop") -> String? {
+        conversationURL(["CLAUDE_CODE_ENTRYPOINT": entry, "CLAUDE_CODE_HOST_SESSION_ID": id].compactMapValues { $0 }, host: app)?.absoluteString
+    }
+    check(place("local_12ab-CD") == "claude://code/continue?session=local_12ab-CD", "the Claude app opens the conversation")
+    for bad in [nil, "", "12ab", "local_", "local_a&source=x", "local_a\n", "local_" + String(repeating: "a", count: 65)] {
+        check(place(bad) == app.absoluteString, "no link from the id \(bad ?? "nil")")
+    }
+    check(place("local_12ab", "cli") == app.absoluteString, "a terminal session goes to its app")
+    check(conversationURL([:], host: nil) == nil, "nowhere to go")
+
     func use(_ id: String) -> String { #"{"message":{"content":[{"type":"tool_use","id":"\#(id)","name":"Bash","input":{"command":"ls"}}]}}"# }
     func result(_ id: String) -> String { #"{"message":{"content":[{"type":"tool_result","tool_use_id":"\#(id)"}]}}"# }
     var w = TranscriptWatch(p)
     check(!w.answered(after: [use("old"), result("old")]), "an older identical call does not count")
     check(!w.answered(after: [use("new")]), "still waiting")
     check(w.answered(after: [result("new")]), "answered in the terminal")
+    var wq = TranscriptWatch(["tool_name": "AskUserQuestion", "tool_input": ["questions": [["question": "Which?", "multiSelect": false]]]])
+    check(!wq.answered(after: [#"{"message":{"content":[{"type":"tool_use","id":"q","name":"AskUserQuestion","input":{"questions":[{"question":"Which?"}]}}]}}"#])
+        && wq.answered(after: [result("q")]), "a question answered in the terminal, with a field Claude left out")
 
     if failed == 0 { print("selftest OK") }
     return failed

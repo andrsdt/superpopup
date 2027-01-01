@@ -75,23 +75,28 @@ func runHook() {
     case "SessionStart":
         emit(["hookSpecificOutput": ["hookEventName": "SessionStart", "additionalContext": instruction]])
 
+    // Only the length here: Claude Code asks nowhere else until this hook ends, so a popup now would hold back its own dialog.
     case "PreToolUse" where input["tool_name"] as? String == "AskUserQuestion":
-        let asks = questionAsks(input)
-        if asks.isEmpty { return }
-        let note = longQuestion(asks)
+        let note = longQuestion(questionAsks(input))
         if sendsBack(note, "question", session) {
-            return emit(["hookSpecificOutput": ["hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": note!] as JSON])
+            emit(["hookSpecificOutput": ["hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": note!] as JSON])
         }
-        show(Popup(asks: asks, cwd: cwd, session: session) { emit(questionOutput(input, asks: asks, replies: $0)) })
 
     case "PermissionRequest":
         let tool = input["tool_name"] as? String ?? ""
-        if tool == "AskUserQuestion" { return }   // dismissed on purpose: leave it to the terminal
+        let transcript = input["transcript_path"] as? String
+        if tool == "AskUserQuestion" {   // before the bypass: that allows tools, it does not answer questions
+            let asks = questionAsks(input)
+            if asks.isEmpty { return }
+            return show(Popup(asks: asks, cwd: cwd, session: session, transcript: transcript, watch: TranscriptWatch(input)) {
+                emit(questionOutput(input, asks: asks, replies: $0))
+            })
+        }
         let (ask, choices) = permissionAsk(input)
         if isOwnNotify(input) || (store.bool(forKey: "bypass." + session) && tool != "ExitPlanMode") {
             return emit(permissionOutput(.picked([0]), choices).0)
         }
-        show(Popup(asks: [ask], cwd: cwd, session: session, transcript: input["transcript_path"] as? String, watch: TranscriptWatch(input)) {
+        show(Popup(asks: [ask], cwd: cwd, session: session, transcript: transcript, watch: TranscriptWatch(input)) {
             let (json, bypass) = permissionOutput($0[0], choices)
             if bypass { save("bypass." + session, true) }
             emit(json)
