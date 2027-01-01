@@ -286,6 +286,14 @@ struct NotchView: View {
                 .padding(.vertical, 3)
             // Not in the bar above: beside the notch there is no room, and the branch would slide under it.
             if waiting.count > 1 { Count().frame(height: 20).padding(.trailing, 3) }
+            // Here for the same reason, and because it is the other way to answer. A popup with a conversation always has this row.
+            if popup.conversation != nil {
+                Button { popup.openConversation() } label: {
+                    Image(systemName: "bubble.left").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
+                        .frame(width: 20, height: 20).background(.white.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.plain).focusEffectDisabled().help("Answer in the conversation").accessibilityLabel("Open the conversation")
+            }
             Button { popup.send() } label: {
                 Image(systemName: "arrow.up").font(.system(size: 10, weight: .bold))
                     .foregroundStyle(ready ? .white : .white.opacity(0.3))

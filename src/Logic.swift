@@ -47,6 +47,16 @@ func linkLabel(_ url: URL) -> String {
     return host
 }
 
+/// Where the conversation behind a popup is. The Claude app opens it by its own id; anywhere else, `host`, the app it runs in, is
+/// all there is to bring forward: a terminal has no way to name one of its tabs.
+/// The link is undocumented: read in the Claude app 19.56994, whose own Dock menu uses it. Its sibling /needs-input opens another
+/// conversation when this one is not marked as waiting, and claude://resume may offer to import the session.
+func conversationURL(_ env: [String: String], host: URL?) -> URL? {
+    guard env["CLAUDE_CODE_ENTRYPOINT"] == "claude-desktop", let id = env["CLAUDE_CODE_HOST_SESSION_ID"],
+          id.range(of: #"\Alocal_[A-Za-z0-9-]{1,64}\z"#, options: .regularExpression) != nil else { return host }
+    return URL(string: "claude://code/continue?session=" + id)
+}
+
 enum Reply: Equatable {
     case picked([Int])          // zero-based option indexes
     case text(String)
@@ -294,6 +304,17 @@ func selftest() -> Int32 {
     check(links.map(\.label) == ["#571", "TICKET-9"], "link labels: \(links.map(\.label))")
     check(splitLinks("Nothing to open.").1.isEmpty, "no links")
     check(own(#"superpopup notify "PR 12 is green." "https://github.com/a/b/pull/12""#), "own notify with a link")
+
+    let app = URL(fileURLWithPath: "/Applications/Some.app")
+    func place(_ id: String?, _ entry: String = "claude-desktop") -> String? {
+        conversationURL(["CLAUDE_CODE_ENTRYPOINT": entry, "CLAUDE_CODE_HOST_SESSION_ID": id].compactMapValues { $0 }, host: app)?.absoluteString
+    }
+    check(place("local_12ab-CD") == "claude://code/continue?session=local_12ab-CD", "the Claude app opens the conversation")
+    for bad in [nil, "", "12ab", "local_", "local_a&source=x", "local_a\n", "local_" + String(repeating: "a", count: 65)] {
+        check(place(bad) == app.absoluteString, "no link from the id \(bad ?? "nil")")
+    }
+    check(place("local_12ab", "cli") == app.absoluteString, "a terminal session goes to its app")
+    check(conversationURL([:], host: nil) == nil, "nowhere to go")
 
     func use(_ id: String) -> String { #"{"message":{"content":[{"type":"tool_use","id":"\#(id)","name":"Bash","input":{"command":"ls"}}]}}"# }
     func result(_ id: String) -> String { #"{"message":{"content":[{"type":"tool_result","tool_use_id":"\#(id)"}]}}"# }
