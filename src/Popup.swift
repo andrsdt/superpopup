@@ -43,7 +43,7 @@ final class Popup: ObservableObject {
     func send() { if live, let r = pending { finish(r) } }
     func dismiss() { if live { close() } }
     /// Opens a link in the browser and leaves the popup as it is. Looking at the link is not an answer: he may still want to give one.
-    func open(_ link: Link) { launch(link.url) }
+    func open(_ link: Link) { launch(link.url, reuseTab: true) }
 
     /// The conversation that is asking, or nil: no session behind the popup, or no app to go to.
     lazy var conversation: URL? = orphan || session.isEmpty ? nil : conversationURL(env, host: hostApp())
@@ -54,11 +54,12 @@ final class Popup: ObservableObject {
         close()
     }
 
-    private func launch(_ url: URL) {
+    private func launch(_ url: URL, reuseTab: Bool = false) {
         #if TESTING
         if env["SUPERPOPUP_KEYS"] != nil { return FileHandle.standardError.write(Data("opened=\(url)\n".utf8)) }   // a scripted run opens nothing
         #endif
-        NSWorkspace.shared.open(url)
+        if !reuseTab { NSWorkspace.shared.open(url); return }
+        DispatchQueue.global().async { if !showTab(url) { NSWorkspace.shared.open(url) } }   // not on the main thread: macOS may ask first
     }
 
     /// The queue lock is held until the process exits, on purpose: the next popup comes once this one has left the screen.
@@ -86,6 +87,38 @@ final class Popup: ObservableObject {
         let branch = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return branch.isEmpty ? name : "\(name) • \(branch)"
     }()
+}
+
+/// Browsers with Chrome's scripting: Safari and Firefox get a new tab, as any link does.
+private let chromes = ["com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.canary", "com.microsoft.edgemac", "com.brave.Browser", "com.vivaldi.Vivaldi"]
+
+/// Brings forward the tab that already has this page, often one Claude opened in its own tab group. The system always makes a new one.
+/// False when there is none, or when the user has not let the app behind the session control the browser (macOS asks once).
+/// Only the #fragment and a last slash may differ: a page that moved on to another address is another page.
+private func showTab(_ url: URL) -> Bool {
+    let script = """
+    function run([id, link]) {
+      const app = Application(id), page = u => (u || '').replace(/#.*$/, '').replace(/\\/$/, '')
+      for (const w of app.windows()) {
+        const i = w.tabs.url().findIndex(u => page(u) === page(link))
+        if (i < 0) continue
+        w.activeTabIndex = i + 1
+        if (w.minimized()) w.minimized = false
+        app.activate()   // before the window: from the background, activating brings back the browser's last one over it
+        w.index = 1
+        return 'shown'
+      }
+    }
+    """
+    return chromes.contains { id in
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty else { return false }   // asking would launch it
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-l", "JavaScript", "-e", script, id, url.absoluteString]
+        p.standardOutput = out; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return false }
+        return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).hasPrefix("shown")
+    }
 }
 
 // MARK: Look. Sizes and colors are measured from captures of the original, then scaled by `popupScale`.
